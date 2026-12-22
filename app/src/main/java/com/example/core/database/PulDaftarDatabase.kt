@@ -35,9 +35,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EmployeeEntity::class,
         NotificationEntity::class,
         AuditLogEntity::class,
-        SyncQueueEntity::class
+        SyncQueueEntity::class,
+        ServiceOrderEntity::class,
+        SyncConflictEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PulDaftarDatabase : RoomDatabase() {
@@ -172,6 +174,47 @@ abstract class PulDaftarDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE recurring_transactions ADD COLUMN intervalDays INTEGER NOT NULL DEFAULT 30")
+                db.execSQL("ALTER TABLE recurring_transactions ADD COLUMN isPaused INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS service_orders (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        idempotencyKey TEXT NOT NULL,
+                        businessId TEXT NOT NULL,
+                        branchId TEXT NOT NULL,
+                        serviceId TEXT,
+                        serviceName TEXT NOT NULL,
+                        customerName TEXT NOT NULL,
+                        amount INTEGER NOT NULL,
+                        paidAmount INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        createdBy TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_service_orders_businessId ON service_orders(businessId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_service_orders_branchId ON service_orders(branchId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS sync_conflicts (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        idempotencyKey TEXT NOT NULL,
+                        entityType TEXT NOT NULL,
+                        entityId TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        resolutionStatus TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_sync_conflicts_idempotencyKey ON sync_conflicts(idempotencyKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_conflicts_resolutionStatus ON sync_conflicts(resolutionStatus)")
+            }
+        }
+
         fun getInstance(context: Context): PulDaftarDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -179,7 +222,7 @@ abstract class PulDaftarDatabase : RoomDatabase() {
                     PulDaftarDatabase::class.java,
                     "puldaftar_v2.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

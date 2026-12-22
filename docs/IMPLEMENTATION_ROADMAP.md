@@ -1,0 +1,10 @@
+# PulDaftar 2.0 — Implementation Roadmap
+
+1. **Stage 1 — Audit & Environment Mapping** (DONE): Inspected real files, tools (`java`/`./gradlew`, `node`), verified no `.git` and no `go`/`docker`/`psql` binaries. Wrote 10 audit docs under `docs/`.
+2. **Stage 2 — PostgreSQL Migrations & Docker/DevOps** (NEXT): Fix `002` UUID FK types, create `003` (sessions, sync conflicts, service orders, platform admins, RLS), create `backend/Dockerfile`, harden `docker-compose.yml` & `.env.example`.
+3. **Stage 3 — Real Layered Go Backend**: Build `go.mod` and clean `internal/*` packages with `pgx/v5`, real HMAC-SHA256 JWT + refresh rotation, RBAC enforcement, atomic financial tx, real sync engine with conflict detection, complete `openapi.yaml`, and Go unit tests.
+4. **Stage 4 — Complete Next.js Admin Panel**: Add `package.json`, `tsconfig.json`, `next.config.mjs`, `layout.tsx`, `globals.css`, real Bearer-in-memory admin auth, real Users/Businesses/Audit views wired to `/api/v1/admin/*`.
+5. **Stage 5 — Harden Android Security & Upgrade Room v3**: Manifest (`allowBackup=false`, `usesCleartextTraffic=false`), Keystore AES-256-GCM `TokenCrypto`, debug-only redacted OkHttp logging, expanded Retrofit API, safe `MIGRATION_2_3` (`service_orders`, `sync_conflicts`, recurring `isPaused`/`intervalDays`).
+6. **Stage 6 — Android Financial Engine & Sync Repairs**: Fix oversell check in `completeSale`, debt reversal in `refundSale`, duplicate check in `createPurchase`, overflow-safe math, normalized duplicate phone/email checks, budget exceeded notifications, business-scoped sample data, per-key partial-ACK sync engine with exponential backoff, recurring pause/resume.
+7. **Stage 7 — Comprehensive Verification & Tests**: Expand JVM + Robolectric E2E tests covering Scenarios A–F, run `./gradlew :app:testDebugUnitTest`, run `compile_applet`, validate JSON/YAML/JS syntax.
+8. **Stage 8 — Release Documentation & Final Uzbek Report**: Write all 8 release readiness docs under `docs/` and deliver honest 20-point Uzbek report.

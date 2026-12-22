@@ -5,9 +5,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.common.AppLanguage
+import com.example.core.common.TokenCrypto
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -16,6 +18,9 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 data class UserSessionPrefs(
     val userId: String? = null,
     val sessionToken: String? = null,
+    val refreshToken: String? = null,
+    val isServerAuthenticated: Boolean = false,
+    val lastSyncAt: Long = 0L,
     val activeBusinessId: String? = null,
     val activeBranchId: String? = null,
     val activeMode: String = "PERSONAL", // PERSONAL / BUSINESS
@@ -33,6 +38,9 @@ class SessionPreferences(private val context: Context) {
     private object Keys {
         val USER_ID = stringPreferencesKey("user_id")
         val SESSION_TOKEN = stringPreferencesKey("session_token")
+        val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
+        val SERVER_AUTH = booleanPreferencesKey("server_auth")
+        val LAST_SYNC_AT = longPreferencesKey("last_sync_at")
         val ACTIVE_BUSINESS_ID = stringPreferencesKey("active_business_id")
         val ACTIVE_BRANCH_ID = stringPreferencesKey("active_branch_id")
         val ACTIVE_MODE = stringPreferencesKey("active_mode")
@@ -49,9 +57,14 @@ class SessionPreferences(private val context: Context) {
     val prefs: Flow<UserSessionPrefs> = context.dataStore.data.map { p ->
         val langCode = p[Keys.LANGUAGE] ?: "uz"
         val lang = AppLanguage.entries.firstOrNull { it.code == langCode } ?: AppLanguage.UZ
+        val encAccess = p[Keys.SESSION_TOKEN]
+        val encRefresh = p[Keys.REFRESH_TOKEN]
         UserSessionPrefs(
             userId = p[Keys.USER_ID],
-            sessionToken = p[Keys.SESSION_TOKEN],
+            sessionToken = encAccess?.let { TokenCrypto.decrypt(it).ifBlank { null } },
+            refreshToken = encRefresh?.let { TokenCrypto.decrypt(it).ifBlank { null } },
+            isServerAuthenticated = p[Keys.SERVER_AUTH] ?: false,
+            lastSyncAt = p[Keys.LAST_SYNC_AT] ?: 0L,
             activeBusinessId = p[Keys.ACTIVE_BUSINESS_ID],
             activeBranchId = p[Keys.ACTIVE_BRANCH_ID],
             activeMode = p[Keys.ACTIVE_MODE] ?: "PERSONAL",
@@ -66,19 +79,46 @@ class SessionPreferences(private val context: Context) {
         )
     }
 
-    suspend fun saveSession(userId: String, token: String, businessId: String?, branchId: String?) {
+    suspend fun saveSession(
+        userId: String,
+        token: String,
+        businessId: String?,
+        branchId: String?,
+        refreshToken: String? = null,
+        isServerAuthenticated: Boolean = false
+    ) {
         context.dataStore.edit { p ->
             p[Keys.USER_ID] = userId
-            p[Keys.SESSION_TOKEN] = token
+            p[Keys.SESSION_TOKEN] = TokenCrypto.encrypt(token)
+            if (refreshToken != null) {
+                p[Keys.REFRESH_TOKEN] = TokenCrypto.encrypt(refreshToken)
+            } else {
+                p.remove(Keys.REFRESH_TOKEN)
+            }
+            p[Keys.SERVER_AUTH] = isServerAuthenticated
             if (businessId != null) p[Keys.ACTIVE_BUSINESS_ID] = businessId
             if (branchId != null) p[Keys.ACTIVE_BRANCH_ID] = branchId
         }
+    }
+
+    suspend fun updateServerTokens(accessToken: String, refreshToken: String?) {
+        context.dataStore.edit { p ->
+            p[Keys.SESSION_TOKEN] = TokenCrypto.encrypt(accessToken)
+            if (refreshToken != null) p[Keys.REFRESH_TOKEN] = TokenCrypto.encrypt(refreshToken)
+            p[Keys.SERVER_AUTH] = true
+        }
+    }
+
+    suspend fun setLastSyncAt(timestamp: Long) {
+        context.dataStore.edit { it[Keys.LAST_SYNC_AT] = timestamp }
     }
 
     suspend fun clearSession() {
         context.dataStore.edit { p ->
             p.remove(Keys.USER_ID)
             p.remove(Keys.SESSION_TOKEN)
+            p.remove(Keys.REFRESH_TOKEN)
+            p[Keys.SERVER_AUTH] = false
         }
     }
 

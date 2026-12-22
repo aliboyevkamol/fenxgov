@@ -46,6 +46,13 @@ object SecurityUtils {
 
     fun generateIdempotencyKey(): String = java.util.UUID.randomUUID().toString()
 
+    fun normalizePhone(phone: String): String {
+        val digits = phone.trim().filter { it in '0'..'9' }
+        return if (digits.isEmpty()) "" else "+$digits"
+    }
+
+    fun normalizeEmail(email: String): String = email.trim().lowercase(java.util.Locale.ROOT)
+
     private fun encodeBase64(bytes: ByteArray): String =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Base64.getEncoder().encodeToString(bytes)

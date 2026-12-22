@@ -276,7 +276,12 @@ fun PersonalRecurringScreen(state: AppUiState, vm: MainViewModel, onBack: () -> 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(r.category, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
-                                Text("${r.frequency} · Keyingi: ${DateFormatter.formatDate(r.nextRunAt)}", style = MaterialTheme.typography.labelSmall, color = SecondaryText)
+                                val freqLabel = if (r.frequency == "CUSTOM") "Har ${r.intervalDays} kunda" else r.frequency
+                                Text(
+                                    "$freqLabel · Keyingi: ${DateFormatter.formatDate(r.nextRunAt)}" + if (r.isPaused) " · To‘xtatilgan" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (r.isPaused) WarningAmber else SecondaryText
+                                )
                             }
                             Text(
                                 MoneyFormatter.format(r.amount),
@@ -285,6 +290,9 @@ fun PersonalRecurringScreen(state: AppUiState, vm: MainViewModel, onBack: () -> 
                             )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { vm.toggleRecurringPaused(r.id, !r.isPaused) }) {
+                                Text(if (r.isPaused) "Davom ettirish" else "To‘xtatish", color = PrimaryBlue)
+                            }
                             TextButton(onClick = { vm.deleteRecurring(r.id) }) { Text("O‘chirish", color = ErrorRed) }
                         }
                     }
@@ -298,6 +306,7 @@ fun PersonalRecurringScreen(state: AppUiState, vm: MainViewModel, onBack: () -> 
         var category by remember { mutableStateOf("Kommunal") }
         var amount by remember { mutableStateOf("") }
         var freq by remember { mutableStateOf("MONTHLY") }
+        var customDays by remember { mutableStateOf("14") }
         var desc by remember { mutableStateOf("") }
         var walletId by remember { mutableStateOf(state.personalWallets.firstOrNull()?.id ?: "") }
         AlertDialog(
@@ -312,9 +321,12 @@ fun PersonalRecurringScreen(state: AppUiState, vm: MainViewModel, onBack: () -> 
                     PulDaftarTextField(category, { category = it }, "Kategoriya")
                     PulDaftarTextField(amount, { amount = it.filter { c -> c.isDigit() } }, "Summa (UZS)", keyboardType = KeyboardType.Number)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("DAILY" to "Har kun", "WEEKLY" to "Har hafta", "MONTHLY" to "Har oy", "YEARLY" to "Har yil")) { (k, lbl) ->
+                        items(listOf("DAILY" to "Har kun", "WEEKLY" to "Har hafta", "MONTHLY" to "Har oy", "YEARLY" to "Har yil", "CUSTOM" to "Maxsus")) { (k, lbl) ->
                             FilterChip(selected = freq == k, onClick = { freq = k }, label = { Text(lbl) })
                         }
+                    }
+                    if (freq == "CUSTOM") {
+                        PulDaftarTextField(customDays, { customDays = it.filter { c -> c.isDigit() } }, "Interval (kunlarda)", keyboardType = KeyboardType.Number)
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(state.personalWallets) { w ->
@@ -326,7 +338,8 @@ fun PersonalRecurringScreen(state: AppUiState, vm: MainViewModel, onBack: () -> 
             },
             confirmButton = {
                 Button(onClick = {
-                    vm.saveRecurring(walletId, type, category, MoneyFormatter.parseAmount(amount) ?: 0L, desc, freq) { ok, msg ->
+                    val days = customDays.toIntOrNull()?.coerceAtLeast(1) ?: 30
+                    vm.saveRecurring(walletId, type, category, MoneyFormatter.parseAmount(amount) ?: 0L, desc, freq, days) { ok, msg ->
                         if (ok) { showAdd = false; vm.showToast("Qo‘shildi") } else vm.showToast(msg ?: "Xato")
                     }
                 }) { Text("Saqlash") }

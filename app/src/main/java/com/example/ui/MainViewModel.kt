@@ -72,6 +72,8 @@ data class AppUiState(
     val allAuditLogsRaw: List<AuditLogEntity> = emptyList(),
     val syncQueue: List<SyncQueueEntity> = emptyList(),
     val pendingSyncCount: Int = 0,
+    val allServiceOrdersRaw: List<ServiceOrderEntity> = emptyList(),
+    val syncConflicts: List<SyncConflictEntity> = emptyList(),
     val personalPeriod: PeriodFilter = PeriodFilter.THIS_MONTH,
     val isReady: Boolean = false
 ) {
@@ -126,6 +128,9 @@ data class AppUiState(
 
     val services: List<ServiceItemEntity>
         get() = if (bid == null) emptyList() else allServicesRaw.filter { it.businessId == bid }
+
+    val serviceOrders: List<ServiceOrderEntity>
+        get() = if (bid == null) emptyList() else allServiceOrdersRaw.filter { it.businessId == bid }
 
     val products: List<ProductEntity>
         get() = if (bid == null) emptyList() else allProductsRaw.filter { it.businessId == bid }
@@ -267,6 +272,10 @@ class MainViewModel(
         repo.allBudgets, repo.allSavingsGoals, repo.allSavingsContributions, repo.allRecurring, repo.allCustomCategories
     ) { b, sg, sc, r, cc -> listOf(b, sg, sc, r, cc) }
 
+    private val extrasFlow = combine(
+        personalExtrasFlow, repo.allServices, repo.allServiceOrders, repo.openSyncConflicts, repo.pendingSyncCount
+    ) { px, srv, so, cnf, sc -> listOf(px, srv, so, cnf, sc) }
+
     val uiState: StateFlow<AppUiState> = combine(
         combine(repo.sessionPrefs, userFlow, repo.businesses, repo.allBranches, repo.allWallets) { p, u, b, br, w ->
             listOf(p, u, b, br, w)
@@ -280,12 +289,14 @@ class MainViewModel(
         combine(repo.roles, repo.employees, repo.notifications, repo.auditLogs, repo.syncQueue) { ro, e, n, a, sq ->
             listOf(ro, e, n, a, sq)
         },
-        combine(personalExtrasFlow, repo.allServices, repo.pendingSyncCount, _personalPeriod) { px, srv, sc, per ->
-            listOf(px, srv, sc, per)
+        combine(extrasFlow, _personalPeriod) { ex, per ->
+            listOf(ex, per)
         }
     ) { g1, g2, g3, g4, g5 ->
         @Suppress("UNCHECKED_CAST")
-        val px = g5[0] as List<Any>
+        val ex = g5[0] as List<Any>
+        @Suppress("UNCHECKED_CAST")
+        val px = ex[0] as List<Any>
         @Suppress("UNCHECKED_CAST")
         AppUiState(
             prefs = g1[0] as UserSessionPrefs,
@@ -313,9 +324,11 @@ class MainViewModel(
             allSavingsContribRaw = px[2] as List<SavingsContributionEntity>,
             allRecurringRaw = px[3] as List<RecurringTransactionEntity>,
             allCategoriesRaw = px[4] as List<CustomCategoryEntity>,
-            allServicesRaw = g5[1] as List<ServiceItemEntity>,
-            pendingSyncCount = g5[2] as Int,
-            personalPeriod = g5[3] as PeriodFilter,
+            allServicesRaw = ex[1] as List<ServiceItemEntity>,
+            allServiceOrdersRaw = ex[2] as List<ServiceOrderEntity>,
+            syncConflicts = ex[3] as List<SyncConflictEntity>,
+            pendingSyncCount = ex[4] as Int,
+            personalPeriod = g5[1] as PeriodFilter,
             isReady = true
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppUiState())
@@ -422,12 +435,19 @@ class MainViewModel(
         viewModelScope.launch { prefs.setBackendUrl(url); showToast("Server manzili saqlandi") }
     }
     fun runManualSync() {
-        val url = uiState.value.prefs.backendBaseUrl
+        val s = uiState.value
+        val p = s.prefs
         viewModelScope.launch {
-            when (val r = repo.attemptServerSync(url)) {
+            when (val r = repo.attemptServerSync(p.backendBaseUrl, p.sessionToken, s.activeBusiness?.id, p.isServerAuthenticated)) {
                 is RepoResult.Ok -> showToast(r.data)
                 is RepoResult.Err -> showToast(r.message)
             }
+        }
+    }
+    fun resolveSyncConflict(id: String, resolution: String) {
+        viewModelScope.launch {
+            repo.resolveSyncConflict(id, resolution)
+            showToast("Ziddiyat holati yangilandi")
         }
     }
     fun loadSampleData() {
@@ -473,13 +493,19 @@ class MainViewModel(
         }
     }
 
-    fun saveRecurring(walletId: String, type: String, category: String, amount: Long, desc: String, freq: String, onDone: (Boolean, String?) -> Unit) {
+    fun saveRecurring(walletId: String, type: String, category: String, amount: Long, desc: String, freq: String, intervalDays: Int = 30, onDone: (Boolean, String?) -> Unit) {
         val uid = uiState.value.currentUser?.id ?: return
         viewModelScope.launch {
-            when (val r = repo.saveRecurringRule(uid, walletId, type, category, amount, desc, freq, System.currentTimeMillis())) {
+            when (val r = repo.saveRecurringRule(uid, walletId, type, category, amount, desc, freq, System.currentTimeMillis(), intervalDays)) {
                 is RepoResult.Ok -> onDone(true, null)
                 is RepoResult.Err -> onDone(false, r.message)
             }
+        }
+    }
+    fun toggleRecurringPaused(id: String, paused: Boolean) {
+        viewModelScope.launch {
+            repo.toggleRecurringPaused(id, paused)
+            showToast(if (paused) "Takroriy amal vaqtincha to‘xtatildi" else "Takroriy amal davom ettirildi")
         }
     }
     fun deleteRecurring(id: String) { viewModelScope.launch { repo.deleteRecurring(id) } }
@@ -507,6 +533,31 @@ class MainViewModel(
             when (val r = repo.saveService(bid, name, category, price, durationMin, desc)) {
                 is RepoResult.Ok -> onDone(true, null)
                 is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+
+    fun createServiceOrder(service: ServiceItemEntity?, serviceName: String, customerName: String, amount: Long, note: String, onDone: (Boolean, String?) -> Unit) {
+        val s = uiState.value
+        val biz = s.activeBusiness ?: return onDone(false, "Biznes topilmadi")
+        val br = s.activeBranch ?: return onDone(false, "Filial topilmadi")
+        val user = s.currentUser ?: return onDone(false, "Foydalanuvchi topilmadi")
+        viewModelScope.launch {
+            when (val r = repo.createServiceOrder(biz.id, br.id, service, serviceName, customerName, amount, note, user.id, user.fullName)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+
+    fun completeServiceOrder(orderId: String, onDone: (String) -> Unit) {
+        val s = uiState.value
+        val wallet = s.businessWallets.firstOrNull() ?: return onDone("Biznes hamyoni topilmadi")
+        val user = s.currentUser ?: return
+        viewModelScope.launch {
+            when (val r = repo.completeServiceOrder(orderId, wallet.id, user.id, user.fullName)) {
+                is RepoResult.Ok -> onDone("Buyurtma yakunlandi va tushum yozildi")
+                is RepoResult.Err -> onDone(r.message)
             }
         }
     }

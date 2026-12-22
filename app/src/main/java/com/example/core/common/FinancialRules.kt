@@ -72,8 +72,22 @@ object FinancialRules {
         return String.format(Locale.US, "%04d-%02d", cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
     }
 
+    /** Overflow-safe integer addition for UZS minor units. */
+    fun safeAdd(a: Long, b: Long): Long = try {
+        Math.addExact(a, b)
+    } catch (_: ArithmeticException) {
+        if (a >= 0 && b >= 0) Long.MAX_VALUE else Long.MIN_VALUE
+    }
+
+    /** Overflow-safe integer multiplication for qty * unitPrice calculations. */
+    fun safeMultiply(a: Long, b: Long): Long = try {
+        Math.multiplyExact(a, b)
+    } catch (_: ArithmeticException) {
+        if ((a >= 0) == (b >= 0)) Long.MAX_VALUE else Long.MIN_VALUE
+    }
+
     /** Deterministic period key used as part of recurring transaction idempotency key. */
-    fun recurringPeriodKey(frequency: String, millis: Long): String {
+    fun recurringPeriodKey(frequency: String, millis: Long, intervalDays: Int = 30): String {
         val cal = Calendar.getInstance().apply { timeInMillis = millis }
         val y = cal.get(Calendar.YEAR)
         val m = cal.get(Calendar.MONTH) + 1
@@ -83,16 +97,18 @@ object FinancialRules {
             "DAILY" -> String.format(Locale.US, "%04d-%02d-%02d", y, m, d)
             "WEEKLY" -> String.format(Locale.US, "%04d-W%02d", y, w)
             "YEARLY" -> String.format(Locale.US, "%04d", y)
+            "CUSTOM" -> String.format(Locale.US, "C%d-%04d-%02d-%02d", intervalDays.coerceAtLeast(1), y, m, d)
             else -> String.format(Locale.US, "%04d-%02d", y, m)
         }
     }
 
-    fun advanceNextRun(frequency: String, fromMillis: Long): Long {
+    fun advanceNextRun(frequency: String, fromMillis: Long, intervalDays: Int = 30): Long {
         val cal = Calendar.getInstance().apply { timeInMillis = fromMillis }
         when (frequency.uppercase(Locale.ROOT)) {
             "DAILY" -> cal.add(Calendar.DAY_OF_YEAR, 1)
             "WEEKLY" -> cal.add(Calendar.WEEK_OF_YEAR, 1)
             "YEARLY" -> cal.add(Calendar.YEAR, 1)
+            "CUSTOM" -> cal.add(Calendar.DAY_OF_YEAR, intervalDays.coerceAtLeast(1))
             else -> cal.add(Calendar.MONTH, 1)
         }
         return cal.timeInMillis

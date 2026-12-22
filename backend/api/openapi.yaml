@@ -2,53 +2,136 @@ openapi: 3.1.0
 info:
   title: PulDaftar 2.0 REST API
   version: 2.0.0
-  description: Financial & Business Management Ecosystem API (Uzbekistan / UZS minor units)
+  description: >
+    Dual-world Personal Finance & Business Management Ecosystem API.
+    All monetary values are integer minor units (UZS). Admin endpoints permanently
+    exclude personal finance records.
 servers:
   - url: https://api.puldaftar.uz/api/v1
 paths:
   /health:
     get:
-      summary: Service & DB health status
+      summary: Service, PostgreSQL, and SMS configuration health check
       responses:
         "200":
-          description: OK
+          description: Healthy
+        "503":
+          description: Database unreachable
   /auth/register:
     post:
-      summary: Register account (phone or email)
+      summary: Register personal-first account (phone or email) and issue token pair
   /auth/login:
     post:
-      summary: Authenticate with Argon2id password or OTP
+      summary: Authenticate with normalized phone/email and bcrypt password
   /auth/refresh:
     post:
-      summary: Rotate refresh token and issue short-lived access token
-  /sync/batch:
+      summary: Atomic refresh token rotation
+  /auth/logout:
     post:
-      summary: Idempotent offline mutation batch upload
-      security:
-        - bearerAuth: []
+      summary: Revoke current user session
+      security: [{ bearerAuth: [] }]
+  /auth/otp/request:
+    post:
+      summary: Request OTP challenge (requires configured SMS provider)
+  /auth/otp/verify:
+    post:
+      summary: Verify OTP challenge with rate/attempt limits
+  /auth/password/reset:
+    post:
+      summary: Reset password with verified OTP and revoke all active sessions
+  /auth/sessions:
+    get:
+      summary: List active device sessions
+      security: [{ bearerAuth: [] }]
+  /auth/sessions/{id}:
+    delete:
+      summary: Revoke a specific device session
+      security: [{ bearerAuth: [] }]
+  /personal/wallets:
+    get:
+      summary: List isolated personal wallets with ledger-derived balances
+      security: [{ bearerAuth: [] }]
+    post:
+      summary: Create personal wallet
+      security: [{ bearerAuth: [] }]
+  /personal/transactions:
+    get:
+      summary: List personal transactions (paginated)
+      security: [{ bearerAuth: [] }]
+    post:
+      summary: Record idempotent personal income, expense, or transfer
+      security: [{ bearerAuth: [] }]
   /businesses:
     get:
-      summary: List authorized businesses
+      summary: List authorized businesses for user
+      security: [{ bearerAuth: [] }]
     post:
-      summary: Create business
-  /sales:
-    post:
-      summary: Atomic POS sale checkout with FEFO stock deduction
-  /sales/{id}/refund:
-    post:
-      summary: Traceable sale refund preserving ledger history
-  /debts/{id}/repayments:
-    post:
-      summary: Record full or partial debt repayment
-  /reports/pnl:
+      summary: Create optional business with default branch, OWNER role, and cash wallet
+      security: [{ bearerAuth: [] }]
+  /businesses/{businessId}/branches:
     get:
-      summary: Profit and Loss summary
+      summary: List branches (requires branches.view)
+      security: [{ bearerAuth: [] }]
+    post:
+      summary: Create branch (requires branches.manage)
+      security: [{ bearerAuth: [] }]
+  /businesses/{businessId}/roles:
+    get:
+      summary: List roles and permission codes (requires roles.view)
+      security: [{ bearerAuth: [] }]
+    post:
+      summary: Create custom least-privilege role (requires roles.manage)
+      security: [{ bearerAuth: [] }]
+  /businesses/{businessId}/reports/pnl:
+    get:
+      summary: Business Profit & Loss summary (requires reports.pnl)
+      security: [{ bearerAuth: [] }]
+  /sync/batch:
+    post:
+      summary: Idempotent offline mutation batch upload with conflict detection and per-key ACK
+      security: [{ bearerAuth: [] }]
+  /sync/changes:
+    get:
+      summary: Incremental authorized changes since sequence number
+      security: [{ bearerAuth: [] }]
+  /sync/status:
+    get:
+      summary: Sync counts, open conflict count, and latest server sequence
+      security: [{ bearerAuth: [] }]
+  /admin/auth/login:
+    post:
+      summary: Separate platform admin authentication
+  /admin/auth/logout:
+    post:
+      summary: Revoke platform admin session
+      security: [{ adminBearerAuth: [] }]
   /admin/overview:
     get:
-      summary: Admin panel metrics (requires ADMIN role)
+      summary: Aggregate platform metrics excluding personal finance data
+      security: [{ adminBearerAuth: [] }]
+  /admin/users:
+    get:
+      summary: Search/list platform user metadata (no personal finance)
+      security: [{ adminBearerAuth: [] }]
+  /admin/users/{id}/status:
+    patch:
+      summary: Suspend or reactivate user account (revokes sessions on suspend)
+      security: [{ adminBearerAuth: [] }]
+  /admin/businesses:
+    get:
+      summary: Search/list businesses metadata
+      security: [{ adminBearerAuth: [] }]
+  /admin/audit-logs:
+    get:
+      summary: List immutable audit trail entries
+      security: [{ adminBearerAuth: [] }]
 components:
   securitySchemes:
     bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    adminBearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT

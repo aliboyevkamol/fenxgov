@@ -163,9 +163,11 @@ data class RecurringTransactionEntity(
     val category: String,
     val amount: Long,
     val description: String = "",
-    val frequency: String = "MONTHLY", // DAILY / WEEKLY / MONTHLY / YEARLY
+    val frequency: String = "MONTHLY", // DAILY / WEEKLY / MONTHLY / YEARLY / CUSTOM
+    val intervalDays: Int = 30,
     val nextRunAt: Long,
     val lastRunPeriodKey: String? = null,
+    val isPaused: Boolean = false,
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
 )
@@ -437,5 +439,33 @@ data class SyncQueueEntity(
     val attempts: Int = 0,
     val status: String = "PENDING",
     val lastError: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "service_orders", indices = [Index("businessId"), Index("branchId")])
+data class ServiceOrderEntity(
+    @PrimaryKey val id: String,
+    val idempotencyKey: String,
+    val businessId: String,
+    val branchId: String,
+    val serviceId: String? = null,
+    val serviceName: String,
+    val customerName: String = "",
+    val amount: Long,
+    val paidAmount: Long = 0L,
+    val status: String = "OPEN", // OPEN / COMPLETED / CANCELLED
+    val note: String = "",
+    val createdBy: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "sync_conflicts", indices = [Index("idempotencyKey", unique = true), Index("resolutionStatus")])
+data class SyncConflictEntity(
+    @PrimaryKey val id: String,
+    val idempotencyKey: String,
+    val entityType: String,
+    val entityId: String,
+    val message: String,
+    val resolutionStatus: String = "OPEN", // OPEN / RESOLVED_CLIENT / RESOLVED_SERVER
     val createdAt: Long = System.currentTimeMillis()
 )

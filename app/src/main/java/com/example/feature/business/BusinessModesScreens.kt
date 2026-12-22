@@ -217,6 +217,7 @@ fun BusinessSwitcherScreen(
 @Composable
 fun ServicesCatalogScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Unit) {
     var showAdd by remember { mutableStateOf(false) }
+    var orderForService by remember { mutableStateOf<com.example.core.database.ServiceItemEntity?>(null) }
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
         PulDaftarTopBar("Xizmatlar katalogi", state.activeBusiness?.name, onBack, actions = {
             IconButton(onClick = { showAdd = true }) { Icon(Icons.Filled.Add, contentDescription = "Qo‘shish", tint = PrimaryBlue) }
@@ -236,12 +237,64 @@ fun ServicesCatalogScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Un
                                 Text(srv.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
                                 Text("${srv.category} · ${srv.durationMinutes} daqiqa", style = MaterialTheme.typography.labelSmall, color = SecondaryText)
                             }
-                            Text(MoneyFormatter.format(srv.price), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = PrimaryBlue)
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(MoneyFormatter.format(srv.price), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = PrimaryBlue)
+                                TextButton(onClick = { orderForService = srv }) { Text("Buyurtma +") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.serviceOrders.isNotEmpty()) {
+                item { SectionHeader("Buyurtmalar (${state.serviceOrders.size})") }
+                items(state.serviceOrders) { ord ->
+                    PulDaftarCard(contentPadding = 12.dp) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(ord.serviceName, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                Text(ord.customerName.ifBlank { "Mijoz ko‘rsatilmagan" }, style = MaterialTheme.typography.labelSmall, color = SecondaryText)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(MoneyFormatter.format(ord.amount), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                                if (ord.status == "OPEN") {
+                                    TextButton(onClick = { vm.completeServiceOrder(ord.id) { msg -> vm.showToast(msg) } }) {
+                                        Text("Yakunlash", color = SuccessGreen)
+                                    }
+                                } else {
+                                    StatusBadge("Yakunlangan", BadgeTone.SUCCESS)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    orderForService?.let { srv ->
+        var customer by remember { mutableStateOf("") }
+        var amount by remember { mutableStateOf(srv.price.toString()) }
+        var note by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { orderForService = null },
+            title = { Text("Yangi buyurtma: ${srv.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PulDaftarTextField(customer, { customer = it }, "Mijoz ismi")
+                    PulDaftarTextField(amount, { amount = it.filter { c -> c.isDigit() } }, "Summa (UZS)", keyboardType = KeyboardType.Number)
+                    PulDaftarTextField(note, { note = it }, "Izoh")
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vm.createServiceOrder(srv, srv.name, customer, MoneyFormatter.parseAmount(amount) ?: 0L, note) { ok, msg ->
+                        if (ok) { orderForService = null; vm.showToast("Buyurtma yaratildi") } else vm.showToast(msg ?: "Xato")
+                    }
+                }) { Text("Yaratish") }
+            },
+            dismissButton = { TextButton(onClick = { orderForService = null }) { Text("Bekor") } }
+        )
     }
 
     if (showAdd) {

@@ -132,4 +132,27 @@ class PulDaftarFinancialRulesTest {
         assertEquals(200_000L, state.personalIncome)
         assertEquals(0L, state.personalExpense)
     }
+
+    @Test
+    fun safeMath_preventsSilentLongOverflow() {
+        assertEquals(Long.MAX_VALUE, FinancialRules.safeMultiply(Long.MAX_VALUE / 2, 10L))
+        assertEquals(Long.MAX_VALUE, FinancialRules.safeAdd(Long.MAX_VALUE - 5L, 100L))
+        assertEquals(1_400_000L, FinancialRules.safeMultiply(14_000L, 100L))
+    }
+
+    @Test
+    fun customRecurringInterval_advancesByConfiguredDays() {
+        val cal = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 1, 9, 0, 0) }
+        val key = FinancialRules.recurringPeriodKey("CUSTOM", cal.timeInMillis, 14)
+        assertTrue(key.startsWith("C14-2026-12-01"))
+        val next = FinancialRules.advanceNextRun("CUSTOM", cal.timeInMillis, 14)
+        val nextCal = Calendar.getInstance().apply { timeInMillis = next }
+        assertEquals(15, nextCal.get(Calendar.DAY_OF_MONTH))
+    }
+
+    @Test
+    fun normalizeContacts_handlesFormattingAndCase() {
+        assertEquals("+998901234567", com.example.core.common.SecurityUtils.normalizePhone(" +998 (90) 123-45-67 "))
+        assertEquals("user@puldaftar.uz", com.example.core.common.SecurityUtils.normalizeEmail("  User@PulDaftar.UZ "))
+    }
 }

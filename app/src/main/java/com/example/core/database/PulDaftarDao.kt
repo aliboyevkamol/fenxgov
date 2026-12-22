@@ -21,6 +21,9 @@ interface PulDaftarDao {
     @Query("SELECT * FROM users WHERE phone = :contact OR lower(email) = lower(:contact) LIMIT 1")
     suspend fun findUserByContact(contact: String): UserEntity?
 
+    @Query("SELECT * FROM users")
+    suspend fun getAllUsersForLookup(): List<UserEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOtp(otp: OtpChallengeEntity)
 
@@ -58,6 +61,9 @@ interface PulDaftarDao {
 
     @Query("SELECT * FROM wallets WHERE scope = :scope LIMIT 1")
     suspend fun getFirstWallet(scope: String): WalletEntity?
+
+    @Query("SELECT * FROM wallets WHERE scope = 'BUSINESS' AND businessId = :businessId AND isArchived = 0 ORDER BY createdAt ASC LIMIT 1")
+    suspend fun getFirstWalletForBusiness(businessId: String): WalletEntity?
 
     @Query("SELECT * FROM wallets WHERE id = :id LIMIT 1")
     suspend fun getWalletById(id: String): WalletEntity?
@@ -164,6 +170,9 @@ interface PulDaftarDao {
 
     @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
     suspend fun getDebtById(id: String): DebtEntity?
+
+    @Query("SELECT * FROM debts WHERE refType = :refType AND refId = :refId")
+    suspend fun getDebtsByRef(refType: String, refId: String): List<DebtEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDebt(debt: DebtEntity)
@@ -284,6 +293,42 @@ interface PulDaftarDao {
     @Query("UPDATE wallets SET isArchived = 1, isActive = 0 WHERE id = :id")
     suspend fun archiveWallet(id: String)
 
+    @Query("UPDATE recurring_transactions SET isPaused = :paused WHERE id = :id")
+    suspend fun setRecurringPaused(id: String, paused: Boolean)
+
     @Query("UPDATE sync_queue SET attempts = attempts + 1, lastError = :error WHERE status = 'PENDING'")
     suspend fun recordSyncAttemptFailure(error: String)
+
+    @Query("SELECT * FROM sync_queue WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getPendingSyncItems(limit: Int = 100): List<SyncQueueEntity>
+
+    @Query("UPDATE sync_queue SET status = 'SYNCED', lastError = NULL WHERE idempotencyKey IN (:keys)")
+    suspend fun markSyncedByKeys(keys: List<String>)
+
+    @Query("UPDATE sync_queue SET status = 'CONFLICT', lastError = :message WHERE idempotencyKey IN (:keys)")
+    suspend fun markConflictByKeys(keys: List<String>, message: String)
+
+    @Query("UPDATE sync_queue SET status = 'FAILED', attempts = attempts + 1, lastError = :error WHERE idempotencyKey IN (:keys)")
+    suspend fun recordSyncFailureByKeys(keys: List<String>, error: String)
+
+    @Query("SELECT * FROM service_orders ORDER BY createdAt DESC")
+    fun observeAllServiceOrders(): Flow<List<ServiceOrderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertServiceOrder(order: ServiceOrderEntity): Long
+
+    @Query("UPDATE service_orders SET status = :status, paidAmount = :paidAmount WHERE id = :orderId")
+    suspend fun updateServiceOrderStatus(orderId: String, status: String, paidAmount: Long)
+
+    @Query("SELECT * FROM service_orders WHERE id = :orderId LIMIT 1")
+    suspend fun getServiceOrderById(orderId: String): ServiceOrderEntity?
+
+    @Query("SELECT * FROM sync_conflicts WHERE resolutionStatus = 'OPEN' ORDER BY createdAt DESC")
+    fun observeOpenSyncConflicts(): Flow<List<SyncConflictEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSyncConflict(conflict: SyncConflictEntity): Long
+
+    @Query("UPDATE sync_conflicts SET resolutionStatus = :status WHERE id = :id")
+    suspend fun resolveSyncConflict(id: String, status: String)
 }

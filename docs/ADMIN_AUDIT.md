@@ -1,0 +1,7 @@
+# PulDaftar 2.0 — Admin Panel Audit
+
+| Issue ID | Severity | Affected Module / File | Root Cause | User Impact | Technical Impact | Required Fix | Verification Method | Status |
+|---|---|---|---|---|---|---|---|---|
+| ADM-001 | P0 | `admin/` | Missing `package.json`, `tsconfig.json`, `next.config.mjs`, `app/layout.tsx`, `app/globals.css`. | Admin panel cannot install, lint, typecheck, or build. | Undeployable web module. | Add complete Next.js 15 + TypeScript + Tailwind config. | Config & TS verification. | PARTIAL (implemented; external runtime check pending) |
+| ADM-002 | P0 | `admin/app/page.tsx` | Login form displayed static notice with no real `/api/v1/admin/auth/login` or logout/session flow. | Admins cannot authenticate or fetch real platform stats. | Placeholder UI. | Implement real Bearer-token-in-memory admin auth + protected API fetches to `/api/v1/admin/*` (no `localStorage` tokens, no hardcoded password). | Code review + build verification. | PARTIAL (implemented; external runtime check pending) |
+| ADM-003 | P1 | `admin/app/page.tsx` | Users, Businesses, and Audit Logs tabs showed static auth messages without tables, search, pagination, or safe suspend/reactivate actions. | No operational admin workflows. | Incomplete management UI. | Implement full Users, Businesses, Audit Logs views wired to real Go API endpoints with personal finance exclusion notice. | Code review + build verification. | PARTIAL (implemented; external runtime check pending) |
