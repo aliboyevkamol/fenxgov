@@ -33,3 +33,25 @@
 
 ### Deliverables Added in `docs/`
 - `FULL_REPOSITORY_AUDIT.md`, `SECURITY_FINDINGS.md`, `ANDROID_AUDIT.md`, `BACKEND_AUDIT.md`, `DATABASE_AUDIT.md`, `ADMIN_AUDIT.md`, `FEATURE_FUNCTIONALITY_MATRIX.md`, `TEST_COVERAGE_REPORT.md`, `PRODUCTION_READINESS_REPORT.md`, `REMAINING_BLOCKERS.md`, `FIX_CHANGELOG.md`.
+
+## 2026-12-22 — Final Production Hardening Pass
+
+### Backend & Database
+- **`backend/migrations/007_rls_google_lookup_and_indexes.sql`** *(new)*: Additive, idempotent migration adding `SECURITY DEFINER` function `lookup_google_identity_owner(TEXT)` (locked `search_path = public, pg_temp`, `REVOKE ALL FROM PUBLIC`, granted to `puldaftar_app` if present), lowercase `google` `email_verified` backfill, and indexes for branch-filtered P&L and invite expiration.
+- **`backend/internal/config/config.go` & `config_test.go`**: Production now fails closed when `OTP_SECRET` is empty; unit test updated with distinct `OTPSecret` and negative empty-secret assertion.
+- **`backend/cmd/api/main.go`**: Fails closed (`os.Exit(1)`) in production if `BootstrapAdmin` returns an error.
+- **`backend/internal/middleware/middleware.go`**: Wrapped `http.ResponseWriter` in `Logger` to record HTTP `status` without logging headers/bodies/secrets.
+- **`backend/internal/auth/service.go`**: `GoogleAuth` and `LinkGoogle` now use `lookup_google_identity_owner($1)` and call `database.SetRLSUser(ctx, tx, userID)` before mutating `user_identities`, fixing compatibility with `FORCE ROW LEVEL SECURITY`. `GoogleAuth` also records `email_verified` on new user insert.
+- **`backend/internal/business/service.go` & `backend/internal/http/router.go`**: Added server-side `CreateInvite`, `AcceptInvite`, and `RevokeInvite` (32-byte `crypto/rand` token, SHA-256 `token_hash` only in DB, 7-day expiry, `employees.invite` RBAC, recipient phone/email match check, atomic `WithTx` + audit log) wired to `POST /api/v1/businesses/{businessId}/invites`, `DELETE /api/v1/businesses/{businessId}/invites/{id}`, and `POST /api/v1/invites/accept`.
+- **`backend/internal/finance/service.go` & `backend/internal/http/router.go`**: Added optional `branchId` query param to `GetBusinessPnL` enforced via `AuthorizeWithBranch`.
+
+### Android (Kotlin / Compose)
+- **`app/src/main/java/com/example/core/database/Entities.kt` & `PulDaftarDatabase.kt`**: Added `ownerUserId` + index to `SyncQueueEntity`, bumped Room schema `4 → 5`, and registered non-destructive `MIGRATION_4_5`.
+- **`app/src/main/java/com/example/core/database/PulDaftarDao.kt` & `app/src/main/java/com/example/core/domain/PulDaftarRepository.kt`**: Scoped `getPendingSyncItems(ownerUserId, limit)`, `enqueueSync`, `attemptServerSync`, and `resolveSyncConflict` to the active authenticated `userId`.
+- **`app/src/main/res/xml/data_extraction_rules.xml`**: Removed template `TODO` comment and explicitly excluded all domains from `<cloud-backup>` and `<device-transfer>`.
+- **`app/src/main/java/com/example/feature/reports/ReportsSettingsScreens.kt`**: Migrated 5 deprecated Material icons to `Icons.AutoMirrored.Outlined.*` and cleaned up unnecessary safe call warning.
+- **`app/src/test/java/com/example/PulDaftarSecurityTest.kt`**: Added 2 Robolectric tests for `sync_queue` `ownerUserId` isolation and non-destructive `MIGRATION_4_5`.
+
+### Admin Panel (Next.js)
+- **`admin/next.config.mjs`**: Added `Content-Security-Policy` response header.
+- **`admin/app/page.tsx`**: Added explicit Uzbek session-expired message when a `401` clears the admin session.

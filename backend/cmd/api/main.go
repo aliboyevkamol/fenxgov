@@ -82,6 +82,10 @@ func main() {
 	bootCtx, bootCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := authSvc.BootstrapAdmin(bootCtx); err != nil {
 		logger.Error("admin bootstrap failed", "err", err)
+		if cfg.IsProduction() {
+			bootCancel()
+			os.Exit(1)
+		}
 	}
 	bootCancel()
 

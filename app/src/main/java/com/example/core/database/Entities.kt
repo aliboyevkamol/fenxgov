@@ -432,7 +432,7 @@ data class AuditLogEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "sync_queue", indices = [Index("idempotencyKey", unique = true), Index("status")])
+@Entity(tableName = "sync_queue", indices = [Index("idempotencyKey", unique = true), Index("status"), Index("ownerUserId")])
 data class SyncQueueEntity(
     @PrimaryKey val id: String,
     val entityType: String,
@@ -441,6 +441,7 @@ data class SyncQueueEntity(
     val idempotencyKey: String,
     val scope: String = "PERSONAL", // PERSONAL / BUSINESS
     val businessId: String? = null,
+    val ownerUserId: String = "",
     val entityVersion: Long = 1L,
     val payloadJson: String = "{}",
     val attempts: Int = 0,

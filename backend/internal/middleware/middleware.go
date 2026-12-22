@@ -138,15 +138,27 @@ func RequestID(next http.Handler) http.Handler {
 	})
 }
 
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sw *statusWriter) WriteHeader(code int) {
+	sw.status = code
+	sw.ResponseWriter.WriteHeader(code)
+}
+
 func Logger(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
 		// Never log Authorization header, cookies, passwords, or request bodies.
 		logger.Info("http_request",
 			"requestId", RequestIDFromContext(r.Context()),
 			"method", r.Method,
 			"path", r.URL.Path,
+			"status", sw.status,
 			"ip", ClientIP(r),
 			"durationMs", time.Since(start).Milliseconds(),
 		)

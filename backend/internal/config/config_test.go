@@ -11,6 +11,7 @@ func TestValidateFailClosedInProduction(t *testing.T) {
 		Port:                 "8080",
 		DatabaseURL:          "postgres://u:p@db.internal:5432/puldaftar?sslmode=require",
 		JWTSecret:            "this_is_a_very_long_unique_secret_key_for_testing_1234",
+		OTPSecret:            "another_very_long_distinct_otp_secret_key_for_testing_5678",
 		CORSAllowedOrigins:   []string{"https://admin.puldaftar.uz"},
 		AccessTokenTTL:       15 * time.Minute,
 		RefreshTokenTTL:      30 * 24 * time.Hour,
@@ -63,6 +64,12 @@ func TestValidateFailClosedInProduction(t *testing.T) {
 	sameOTPSecret.OTPSecret = base.JWTSecret
 	if err := sameOTPSecret.Validate(); err == nil {
 		t.Fatal("expected OTP_SECRET equal to JWT_SECRET to fail in production")
+	}
+
+	emptyOTPSecret := base
+	emptyOTPSecret.OTPSecret = ""
+	if err := emptyOTPSecret.Validate(); err == nil {
+		t.Fatal("expected empty OTP_SECRET to fail in production")
 	}
 
 	shortOTPSecret := base

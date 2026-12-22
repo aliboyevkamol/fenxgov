@@ -196,27 +196,56 @@ type PnLReport struct {
 	NetResult         int64 `json:"netResult"`
 }
 
-func (s *Service) GetBusinessPnL(ctx context.Context, userID, businessID string) (PnLReport, error) {
-	if err := s.biz.Authorize(ctx, userID, businessID, "reports.pnl"); err != nil {
+func (s *Service) GetBusinessPnL(ctx context.Context, userID, businessID string, branchID *string) (PnLReport, error) {
+	if _, err := s.biz.AuthorizeWithBranch(ctx, userID, businessID, branchID, "reports.pnl"); err != nil {
 		return PnLReport{}, err
+	}
+	var branchArg *string
+	if branchID != nil && strings.TrimSpace(*branchID) != "" {
+		b := strings.TrimSpace(*branchID)
+		branchArg = &b
 	}
 	var r PnLReport
-	if err := s.db.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_amount),0)::bigint FROM sales WHERE business_id=$1 AND status='COMPLETED'`, businessID).Scan(&r.TotalSales); err != nil {
-		return PnLReport{}, err
-	}
-	if err := s.db.Pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(si.purchase_cost * si.quantity),0)::bigint
-		FROM sale_items si JOIN sales s ON s.id = si.sale_id
-		WHERE s.business_id=$1 AND s.status='COMPLETED'
-	`, businessID).Scan(&r.TotalCOGS); err != nil {
-		return PnLReport{}, err
-	}
-	if err := s.db.Pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(amount),0)::bigint
-		FROM financial_transactions
-		WHERE business_id=$1 AND scope='BUSINESS' AND status='COMPLETED' AND tx_type='EXPENSE' AND COALESCE(ref_type,'') != 'PURCHASE'
-	`, businessID).Scan(&r.OperatingExpenses); err != nil {
-		return PnLReport{}, err
+	if branchArg != nil {
+		if err := s.db.Pool.QueryRow(ctx, `
+			SELECT COALESCE(SUM(total_amount),0)::bigint
+			FROM sales
+			WHERE business_id=$1 AND branch_id=$2 AND status='COMPLETED'
+		`, businessID, *branchArg).Scan(&r.TotalSales); err != nil {
+			return PnLReport{}, err
+		}
+		if err := s.db.Pool.QueryRow(ctx, `
+			SELECT COALESCE(SUM(si.purchase_cost * si.quantity),0)::bigint
+			FROM sale_items si JOIN sales s ON s.id = si.sale_id
+			WHERE s.business_id=$1 AND s.branch_id=$2 AND s.status='COMPLETED'
+		`, businessID, *branchArg).Scan(&r.TotalCOGS); err != nil {
+			return PnLReport{}, err
+		}
+		if err := s.db.Pool.QueryRow(ctx, `
+			SELECT COALESCE(SUM(amount),0)::bigint
+			FROM financial_transactions
+			WHERE business_id=$1 AND branch_id=$2 AND scope='BUSINESS' AND status='COMPLETED' AND tx_type='EXPENSE' AND COALESCE(ref_type,'') != 'PURCHASE'
+		`, businessID, *branchArg).Scan(&r.OperatingExpenses); err != nil {
+			return PnLReport{}, err
+		}
+	} else {
+		if err := s.db.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_amount),0)::bigint FROM sales WHERE business_id=$1 AND status='COMPLETED'`, businessID).Scan(&r.TotalSales); err != nil {
+			return PnLReport{}, err
+		}
+		if err := s.db.Pool.QueryRow(ctx, `
+			SELECT COALESCE(SUM(si.purchase_cost * si.quantity),0)::bigint
+			FROM sale_items si JOIN sales s ON s.id = si.sale_id
+			WHERE s.business_id=$1 AND s.status='COMPLETED'
+		`, businessID).Scan(&r.TotalCOGS); err != nil {
+			return PnLReport{}, err
+		}
+		if err := s.db.Pool.QueryRow(ctx, `
+			SELECT COALESCE(SUM(amount),0)::bigint
+			FROM financial_transactions
+			WHERE business_id=$1 AND scope='BUSINESS' AND status='COMPLETED' AND tx_type='EXPENSE' AND COALESCE(ref_type,'') != 'PURCHASE'
+		`, businessID).Scan(&r.OperatingExpenses); err != nil {
+			return PnLReport{}, err
+		}
 	}
 	r.GrossProfit = r.TotalSales - r.TotalCOGS
 	r.NetResult = r.GrossProfit - r.OperatingExpenses

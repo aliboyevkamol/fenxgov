@@ -114,6 +114,9 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/businesses/{businessId}/branches", requireUser(s.handleCreateBranch))
 	mux.HandleFunc("GET /api/v1/businesses/{businessId}/roles", requireUser(s.handleListRoles))
 	mux.HandleFunc("POST /api/v1/businesses/{businessId}/roles", requireUser(s.handleCreateRole))
+	mux.HandleFunc("POST /api/v1/businesses/{businessId}/invites", requireUser(s.handleCreateInvite))
+	mux.HandleFunc("DELETE /api/v1/businesses/{businessId}/invites/{id}", requireUser(s.handleRevokeInvite))
+	mux.HandleFunc("POST /api/v1/invites/accept", requireUser(s.handleAcceptInvite))
 	mux.HandleFunc("GET /api/v1/businesses/{businessId}/reports/pnl", requireUser(s.handleBusinessPnL))
 
 	// Offline-first Sync Engine
@@ -243,6 +246,10 @@ func mapServiceErr(w http.ResponseWriter, err error) {
 		}
 		if strings.Contains(msg, "already linked") {
 			middleware.WriteError(w, http.StatusConflict, "IDENTITY_ALREADY_LINKED", msg)
+			return
+		}
+		if strings.Contains(msg, "no longer active") || strings.Contains(msg, "expired") {
+			middleware.WriteError(w, http.StatusConflict, "INVITE_UNAVAILABLE", msg)
 			return
 		}
 		if strings.Contains(msg, "required") || strings.Contains(msg, "cannot") || strings.Contains(msg, "invalid") || strings.Contains(msg, "duplicate") || strings.Contains(msg, "maximum") || strings.Contains(msg, "positive") {
@@ -666,9 +673,52 @@ func (s *Server) handleCreateRole(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, http.StatusCreated, created)
 }
 
+func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request) {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	var req business.EmployeeInviteRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	created, err := s.biz.CreateInvite(r.Context(), claims.Subject, r.PathValue("businessId"), req, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context()))
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	var req struct {
+		InviteToken string `json:"inviteToken"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	res, err := s.biz.AcceptInvite(r.Context(), claims.Subject, req.InviteToken, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context()))
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRevokeInvite(w http.ResponseWriter, r *http.Request) {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	if err := s.biz.RevokeInvite(r.Context(), claims.Subject, r.PathValue("businessId"), r.PathValue("id"), middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context())); err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, map[string]string{"status": "REVOKED"})
+}
+
 func (s *Server) handleBusinessPnL(w http.ResponseWriter, r *http.Request) {
 	claims, _ := middleware.ClaimsFromContext(r.Context())
-	report, err := s.fin.GetBusinessPnL(r.Context(), claims.Subject, r.PathValue("businessId"))
+	var branchID *string
+	if raw := strings.TrimSpace(r.URL.Query().Get("branchId")); raw != "" {
+		branchID = &raw
+	}
+	report, err := s.fin.GetBusinessPnL(r.Context(), claims.Subject, r.PathValue("businessId"), branchID)
 	if err != nil {
 		mapServiceErr(w, err)
 		return

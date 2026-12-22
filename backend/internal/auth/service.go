@@ -311,17 +311,17 @@ func (s *Service) GoogleAuth(ctx context.Context, idToken, nonce, deviceName, ip
 	var isNewUser bool
 
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		// 1. Check existing explicit Google identity link
+		// 1. Check existing explicit Google identity link via SECURITY DEFINER lookup (RLS-safe).
 		lookupErr := tx.QueryRow(ctx, `
-			SELECT u.id, u.full_name, COALESCE(u.email, ''), u.status
-			FROM user_identities ui
-			JOIN users u ON u.id = ui.user_id
-			WHERE ui.provider = 'google' AND ui.provider_subject = $1
-			LIMIT 1
+			SELECT user_id, full_name, email, status
+			FROM lookup_google_identity_owner($1)
 		`, identity.Subject).Scan(&userID, &fullName, &userEmail, &status)
 		if lookupErr == nil {
 			if status != "ACTIVE" {
 				return errors.New("account is suspended")
+			}
+			if err := database.SetRLSUser(ctx, tx, userID); err != nil {
+				return err
 			}
 			_, err := tx.Exec(ctx, `
 				UPDATE user_identities
@@ -353,9 +353,12 @@ func (s *Service) GoogleAuth(ctx context.Context, idToken, nonce, deviceName, ip
 		}
 		userEmail = identity.Email
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO users (id, full_name, email, password_hash, has_password, status)
-			VALUES ($1, $2, $3, '', FALSE, 'ACTIVE')
-		`, userID, fullName, identity.Email); err != nil {
+			INSERT INTO users (id, full_name, email, email_verified, password_hash, has_password, status)
+			VALUES ($1, $2, $3, $4, '', FALSE, 'ACTIVE')
+		`, userID, fullName, identity.Email, identity.EmailVerified); err != nil {
+			return err
+		}
+		if err := database.SetRLSUser(ctx, tx, userID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -432,12 +435,15 @@ func (s *Service) LinkGoogle(ctx context.Context, userID, idToken, nonce, ip, re
 		if err := database.SetRLSUser(ctx, tx, userID); err != nil {
 			return err
 		}
-		var ownerID string
+		var ownerID, ownerName, ownerEmail, ownerStatus string
 		checkErr := tx.QueryRow(ctx, `
-			SELECT user_id::text FROM user_identities WHERE provider = 'google' AND provider_subject = $1 LIMIT 1
-		`, identity.Subject).Scan(&ownerID)
+			SELECT user_id, full_name, email, status FROM lookup_google_identity_owner($1)
+		`, identity.Subject).Scan(&ownerID, &ownerName, &ownerEmail, &ownerStatus)
 		if checkErr == nil && ownerID != userID {
 			return errors.New("this Google account is already linked to another user")
+		}
+		if checkErr != nil && !errors.Is(checkErr, pgx.ErrNoRows) {
+			return checkErr
 		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO user_identities (user_id, provider, provider_subject, email, email_verified, display_name, last_used_at)

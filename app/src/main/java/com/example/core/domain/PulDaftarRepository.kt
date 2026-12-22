@@ -1469,8 +1469,14 @@ class PulDaftarRepository(
                 dao.recordSyncAttemptFailure("Server autentifikatsiya talab qiladi (JWT ulanmagan)")
                 return RepoResult.Err("Serverga ulandi, lekin sinxronizatsiya uchun server JWT kirishi talab qilinadi. Ma’lumotlar lokal navbatda saqlanmoqda.")
             }
+            val currentPrefs = prefs.prefs.firstOrNull()
+            val userId = currentPrefs?.userId
+            if (userId.isNullOrBlank()) {
+                dao.recordSyncAttemptFailure("Faol foydalanuvchi topilmadi")
+                return RepoResult.Err("Sinxronizatsiya uchun avval hisobga kiring. Ma’lumotlar lokal navbatda saqlanmoqda.")
+            }
             dao.resetStuckProcessing()
-            val pending = dao.getPendingSyncItems(limit = 100)
+            val pending = dao.getPendingSyncItems(ownerUserId = userId, limit = 100)
             var pushedAccepted = 0
             var pushedConflicts = 0
             var pushedRejected = 0
@@ -1510,12 +1516,7 @@ class PulDaftarRepository(
             }
 
             // Incremental pull & merge from GET /api/v1/sync/changes (zero echo back to upload queue)
-            val currentPrefs = prefs.prefs.firstOrNull()
-            val userId = currentPrefs?.userId
-            var pullSummary = PullApplySummary()
-            if (!userId.isNullOrBlank()) {
-                pullSummary = pullServerChanges(api, bearerToken, userId, currentPrefs)
-            }
+            val pullSummary = pullServerChanges(api, bearerToken, userId, currentPrefs)
 
             prefs.setLastSyncAt(System.currentTimeMillis())
             val totalConflicts = pushedConflicts + pullSummary.conflictCount
@@ -1619,6 +1620,7 @@ class PulDaftarRepository(
             if (resolution == "RESOLVED_CLIENT" && conflict != null) {
                 val original = dao.getSyncQueueByKey(conflict.idempotencyKey)
                 val nextVersion = (original?.entityVersion ?: 1L) + 1L
+                val ownerId = original?.ownerUserId?.takeIf { it.isNotBlank() } ?: (prefs.prefs.firstOrNull()?.userId ?: "")
                 dao.enqueueSync(
                     SyncQueueEntity(
                         id = newId("syn"),
@@ -1628,6 +1630,7 @@ class PulDaftarRepository(
                         idempotencyKey = SecurityUtils.generateIdempotencyKey(),
                         scope = original?.scope ?: "PERSONAL",
                         businessId = original?.businessId,
+                        ownerUserId = ownerId,
                         entityVersion = nextVersion,
                         payloadJson = conflict.clientPayloadJson.ifBlank { original?.payloadJson ?: "{}" }
                     )
@@ -1675,8 +1678,10 @@ class PulDaftarRepository(
         scope: String = "PERSONAL",
         businessId: String? = null,
         payloadJson: String = "{}",
-        entityVersion: Long = 1L
+        entityVersion: Long = 1L,
+        ownerUserId: String? = null
     ) {
+        val resolvedOwner = ownerUserId?.takeIf { it.isNotBlank() } ?: (prefs.prefs.firstOrNull()?.userId ?: "")
         val now = System.currentTimeMillis()
         dao.enqueueSync(
             SyncQueueEntity(
@@ -1687,6 +1692,7 @@ class PulDaftarRepository(
                 idempotencyKey = SecurityUtils.generateIdempotencyKey(),
                 scope = scope,
                 businessId = businessId,
+                ownerUserId = resolvedOwner,
                 entityVersion = entityVersion,
                 payloadJson = payloadJson,
                 createdAt = now,

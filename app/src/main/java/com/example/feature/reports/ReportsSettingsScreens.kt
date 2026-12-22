@@ -8,6 +8,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallMade
+import androidx.compose.material.icons.automirrored.outlined.CallReceived
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -43,7 +48,7 @@ fun ReportsDashboardScreen(state: AppUiState, onBack: (() -> Unit)?, onNavigate:
         Triple("Moliyaviy hisobot", "Umumiy balans va oqim", Routes.REPORT_FINANCIAL to Icons.Outlined.AccountBalance),
         Triple("Savdo hisoboti", "${state.sales.size} ta chek", Routes.REPORT_SALES to Icons.Outlined.PointOfSale),
         Triple("Mahsulotlar samaradorligi", "${state.products.size} xil tovar", Routes.REPORT_PRODUCTS to Icons.Outlined.Inventory2),
-        Triple("Foyda va zarar (P&L)", "Yalpi va sof natija", Routes.REPORT_PNL to Icons.Outlined.TrendingUp),
+        Triple("Foyda va zarar (P&L)", "Yalpi va sof natija", Routes.REPORT_PNL to Icons.AutoMirrored.Outlined.TrendingUp),
         Triple("Xarajatlar hisoboti", "Kategoriyalar bo‘yicha", Routes.REPORT_EXPENSE to Icons.Outlined.Receipt),
         Triple("Qarzlar hisoboti", "Olinadigan va beriladigan", Routes.REPORT_DEBT to Icons.Outlined.RequestQuote),
         Triple("Filiallar kesimi", "${state.branches.size} ta filial", Routes.REPORT_BRANCH to Icons.Outlined.Store),
@@ -193,8 +198,8 @@ fun DebtReportScreen(state: AppUiState, onBack: () -> Unit) {
         PulDaftarTopBar("Qarzlar hisoboti", onBack = onBack)
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MetricKpiCard("Olinadigan", MoneyFormatter.formatCompact(state.totalReceivables), Icons.Outlined.CallReceived, SuccessGreen, SuccessSoft, modifier = Modifier.weight(1f))
-                MetricKpiCard("Beriladigan", MoneyFormatter.formatCompact(state.totalPayables), Icons.Outlined.CallMade, ErrorRed, ErrorSoft, modifier = Modifier.weight(1f))
+                MetricKpiCard("Olinadigan", MoneyFormatter.formatCompact(state.totalReceivables), Icons.AutoMirrored.Outlined.CallReceived, SuccessGreen, SuccessSoft, modifier = Modifier.weight(1f))
+                MetricKpiCard("Beriladigan", MoneyFormatter.formatCompact(state.totalPayables), Icons.AutoMirrored.Outlined.CallMade, ErrorRed, ErrorSoft, modifier = Modifier.weight(1f))
             }
             PulDaftarCard {
                 state.debts.forEach { d ->
@@ -264,11 +269,11 @@ fun ProfileScreen(state: AppUiState, vm: MainViewModel, onBack: (() -> Unit)?, o
         Triple("Zaxira va sinxronizatsiya", Icons.Outlined.CloudSync, Routes.BACKUP_RESTORE),
         Triple("Ma’lumotlarni boshqarish", Icons.Outlined.Storage, Routes.DATA_MANAGE),
         Triple("Ilova sozlamalari", Icons.Outlined.Tune, Routes.APP_PREFS),
-        Triple("Yordam va qo‘llab-quvvatlash", Icons.Outlined.HelpOutline, Routes.HELP_SUPPORT),
+        Triple("Yordam va qo‘llab-quvvatlash", Icons.AutoMirrored.Outlined.HelpOutline, Routes.HELP_SUPPORT),
         Triple("PulDaftar haqida", Icons.Outlined.Info, Routes.ABOUT)
     )
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
-        PulDaftarTopBar("Profil va sozlamalar", state.currentUser?.phone?.ifBlank { state.currentUser?.email }, onBack)
+        PulDaftarTopBar("Profil va sozlamalar", state.currentUser?.let { it.phone.ifBlank { it.email } }, onBack)
         LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 val strings = LocalAppStrings.current
@@ -298,7 +303,7 @@ fun ProfileScreen(state: AppUiState, vm: MainViewModel, onBack: (() -> Unit)?, o
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_logout_btn"),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
                 ) {
-                    Icon(Icons.Outlined.Logout, contentDescription = null)
+                    Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Chiqish")
                 }

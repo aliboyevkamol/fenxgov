@@ -39,7 +39,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ServiceOrderEntity::class,
         SyncConflictEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class PulDaftarDatabase : RoomDatabase() {
@@ -237,6 +237,14 @@ abstract class PulDaftarDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive multi-user sync queue isolation
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN ownerUserId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_queue_ownerUserId ON sync_queue(ownerUserId)")
+            }
+        }
+
         fun getInstance(context: Context): PulDaftarDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -244,7 +252,7 @@ abstract class PulDaftarDatabase : RoomDatabase() {
                     PulDaftarDatabase::class.java,
                     "puldaftar_v2.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

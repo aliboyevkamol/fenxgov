@@ -88,6 +88,9 @@ func (c Config) Validate() error {
 	if insecureSecrets[strings.ToLower(c.JWTSecret)] {
 		return errors.New("JWT_SECRET cannot use a known insecure placeholder value")
 	}
+	if c.IsProduction() && c.OTPSecret == "" {
+		return errors.New("production OTP_SECRET is required")
+	}
 	if c.OTPSecret != "" {
 		if len(c.OTPSecret) < 32 {
 			return errors.New("OTP_SECRET must be at least 32 characters when provided")

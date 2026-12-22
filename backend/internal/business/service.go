@@ -2,9 +2,13 @@ package business
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -393,4 +397,231 @@ func (s *Service) ListRoles(ctx context.Context, userID, businessID string) ([]R
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+type EmployeeInviteRequest struct {
+	BranchID *string `json:"branchId"`
+	RoleID   string  `json:"roleId"`
+	Phone    *string `json:"phone"`
+	Email    *string `json:"email"`
+}
+
+type EmployeeInviteResult struct {
+	ID         string    `json:"id"`
+	BusinessID string    `json:"businessId"`
+	BranchID   *string   `json:"branchId,omitempty"`
+	RoleID     string    `json:"roleId"`
+	Phone      *string   `json:"phone,omitempty"`
+	Email      *string   `json:"email,omitempty"`
+	Status     string    `json:"status"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	// Returned ONCE at creation time; only SHA-256 token_hash is persisted in PostgreSQL.
+	InviteToken string `json:"inviteToken"`
+}
+
+func hashInviteToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func generateInviteToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func (s *Service) CreateInvite(ctx context.Context, userID, businessID string, req EmployeeInviteRequest, ip, reqID string) (EmployeeInviteResult, error) {
+	if _, err := s.AuthorizeWithBranch(ctx, userID, businessID, req.BranchID, "employees.invite"); err != nil {
+		return EmployeeInviteResult{}, err
+	}
+	roleID := strings.TrimSpace(req.RoleID)
+	if roleID == "" {
+		return EmployeeInviteResult{}, errors.New("roleId is required")
+	}
+	rawToken, err := generateInviteToken()
+	if err != nil {
+		return EmployeeInviteResult{}, err
+	}
+	inviteID := uuid.NewString()
+	expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
+
+	var cleanPhone, cleanEmail *string
+	if req.Phone != nil && strings.TrimSpace(*req.Phone) != "" {
+		p := strings.TrimSpace(*req.Phone)
+		cleanPhone = &p
+	}
+	if req.Email != nil && strings.TrimSpace(*req.Email) != "" {
+		e := strings.ToLower(strings.TrimSpace(*req.Email))
+		cleanEmail = &e
+	}
+	if cleanPhone == nil && cleanEmail == nil {
+		return EmployeeInviteResult{}, errors.New("phone or email is required for invite")
+	}
+
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var roleBelongs bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM roles WHERE id = $1 AND business_id = $2 AND is_active = TRUE)
+		`, roleID, businessID).Scan(&roleBelongs); err != nil {
+			return err
+		}
+		if !roleBelongs {
+			return errors.New("invalid roleId for business")
+		}
+		if req.BranchID != nil && strings.TrimSpace(*req.BranchID) != "" {
+			var branchBelongs bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS(SELECT 1 FROM branches WHERE id = $1 AND business_id = $2 AND is_active = TRUE)
+			`, strings.TrimSpace(*req.BranchID), businessID).Scan(&branchBelongs); err != nil {
+				return err
+			}
+			if !branchBelongs {
+				return errors.New("invalid branchId for business")
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO employee_invites (id, business_id, branch_id, role_id, invited_by, phone, email, token_hash, status, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', $9)
+		`, inviteID, businessID, req.BranchID, roleID, userID, cleanPhone, cleanEmail, hashInviteToken(rawToken), expiresAt); err != nil {
+			return err
+		}
+		return audit.RecordTx(ctx, tx, audit.Entry{
+			BusinessID: &businessID,
+			ActorID:    &userID,
+			Action:     "EMPLOYEE_INVITE_CREATE",
+			EntityType: "EMPLOYEE_INVITE",
+			EntityID:   inviteID,
+			Summary:    "Created employee invite",
+			IPAddress:  ip,
+			RequestID:  reqID,
+		})
+	})
+	if err != nil {
+		return EmployeeInviteResult{}, err
+	}
+	return EmployeeInviteResult{
+		ID:          inviteID,
+		BusinessID:  businessID,
+		BranchID:    req.BranchID,
+		RoleID:      roleID,
+		Phone:       cleanPhone,
+		Email:       cleanEmail,
+		Status:      "PENDING",
+		ExpiresAt:   expiresAt,
+		InviteToken: rawToken,
+	}, nil
+}
+
+func (s *Service) AcceptInvite(ctx context.Context, userID, rawToken, ip, reqID string) (map[string]any, error) {
+	token := strings.TrimSpace(rawToken)
+	if len(token) < 32 {
+		return nil, errors.New("invalid invite token")
+	}
+	tokenHash := hashInviteToken(token)
+	var inviteID, businessID, roleID string
+	var branchID *string
+
+	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var status string
+		var expiresAt time.Time
+		var invitePhone, inviteEmail *string
+		if err := tx.QueryRow(ctx, `
+			SELECT id, business_id, branch_id, role_id, phone, email, status, expires_at
+			FROM employee_invites
+			WHERE token_hash = $1
+			FOR UPDATE
+		`, tokenHash).Scan(&inviteID, &businessID, &branchID, &roleID, &invitePhone, &inviteEmail, &status, &expiresAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errors.New("invite not found")
+			}
+			return err
+		}
+		if status != "PENDING" {
+			return errors.New("invite is no longer active")
+		}
+		if time.Now().UTC().After(expiresAt) {
+			_, _ = tx.Exec(ctx, `UPDATE employee_invites SET status = 'EXPIRED' WHERE id = $1`, inviteID)
+			return errors.New("invite has expired")
+		}
+		var userPhone, userEmail string
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(phone, ''), LOWER(COALESCE(email, ''))
+			FROM users WHERE id = $1 AND status = 'ACTIVE'
+		`, userID).Scan(&userPhone, &userEmail); err != nil {
+			return ErrForbidden
+		}
+		emailMatch := inviteEmail != nil && *inviteEmail != "" && strings.EqualFold(*inviteEmail, userEmail)
+		phoneMatch := invitePhone != nil && *invitePhone != "" && strings.TrimSpace(*invitePhone) == strings.TrimSpace(userPhone)
+		if (inviteEmail != nil || invitePhone != nil) && !emailMatch && !phoneMatch {
+			return ErrForbidden
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE employee_invites
+			SET status = 'ACCEPTED', accepted_by = $1, accepted_at = NOW()
+			WHERE id = $2
+		`, userID, inviteID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO business_memberships (business_id, branch_id, user_id, role_id, status)
+			VALUES ($1, $2, $3, $4, 'ACTIVE')
+			ON CONFLICT (business_id, user_id) DO UPDATE
+			SET branch_id = COALESCE(EXCLUDED.branch_id, business_memberships.branch_id),
+			    role_id = EXCLUDED.role_id,
+			    status = 'ACTIVE'
+		`, businessID, branchID, userID, roleID); err != nil {
+			return err
+		}
+		return audit.RecordTx(ctx, tx, audit.Entry{
+			BusinessID: &businessID,
+			ActorID:    &userID,
+			Action:     "EMPLOYEE_INVITE_ACCEPT",
+			EntityType: "EMPLOYEE_INVITE",
+			EntityID:   inviteID,
+			Summary:    "Accepted employee invite",
+			IPAddress:  ip,
+			RequestID:  reqID,
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"inviteId":   inviteID,
+		"businessId": businessID,
+		"branchId":   branchID,
+		"roleId":     roleID,
+		"status":     "ACCEPTED",
+	}, nil
+}
+
+func (s *Service) RevokeInvite(ctx context.Context, userID, businessID, inviteID, ip, reqID string) error {
+	if err := s.Authorize(ctx, userID, businessID, "employees.invite"); err != nil {
+		return err
+	}
+	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE employee_invites
+			SET status = 'REVOKED'
+			WHERE id = $1 AND business_id = $2 AND status = 'PENDING'
+		`, inviteID, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errors.New("invite not found")
+		}
+		return audit.RecordTx(ctx, tx, audit.Entry{
+			BusinessID: &businessID,
+			ActorID:    &userID,
+			Action:     "EMPLOYEE_INVITE_REVOKE",
+			EntityType: "EMPLOYEE_INVITE",
+			EntityID:   inviteID,
+			Summary:    "Revoked employee invite",
+			IPAddress:  ip,
+			RequestID:  reqID,
+		})
+	})
 }

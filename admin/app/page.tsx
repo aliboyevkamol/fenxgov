@@ -119,6 +119,7 @@ export default function AdminDashboardPage() {
       if (!res.ok || !body.success || body.data === undefined) {
         if (res.status === 401 && session) {
           setSession(null);
+          throw new Error("Sessiya muddati tugadi. Qaytadan kiring.");
         }
         throw new Error(body.error?.message || `So'rov xatosi (${res.status})`);
       }

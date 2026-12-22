@@ -302,8 +302,8 @@ interface PulDaftarDao {
     @Query("UPDATE sync_queue SET attempts = attempts + 1, lastError = :error WHERE status = 'PENDING'")
     suspend fun recordSyncAttemptFailure(error: String)
 
-    @Query("SELECT * FROM sync_queue WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC LIMIT :limit")
-    suspend fun getPendingSyncItems(limit: Int = 100): List<SyncQueueEntity>
+    @Query("SELECT * FROM sync_queue WHERE status IN ('PENDING', 'FAILED') AND ownerUserId = :ownerUserId ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getPendingSyncItems(ownerUserId: String, limit: Int = 100): List<SyncQueueEntity>
 
     @Query("SELECT * FROM sync_queue WHERE idempotencyKey = :key LIMIT 1")
     suspend fun getSyncQueueByKey(key: String): SyncQueueEntity?
