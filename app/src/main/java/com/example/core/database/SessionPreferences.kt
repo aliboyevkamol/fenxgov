@@ -21,6 +21,8 @@ data class UserSessionPrefs(
     val refreshToken: String? = null,
     val isServerAuthenticated: Boolean = false,
     val lastSyncAt: Long = 0L,
+    val lastSyncSeq: Long = 0L,
+    val lastSyncUserId: String? = null,
     val activeBusinessId: String? = null,
     val activeBranchId: String? = null,
     val activeMode: String = "PERSONAL", // PERSONAL / BUSINESS
@@ -41,6 +43,8 @@ class SessionPreferences(private val context: Context) {
         val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         val SERVER_AUTH = booleanPreferencesKey("server_auth")
         val LAST_SYNC_AT = longPreferencesKey("last_sync_at")
+        val LAST_SYNC_SEQ = longPreferencesKey("last_sync_seq")
+        val LAST_SYNC_USER_ID = stringPreferencesKey("last_sync_user_id")
         val ACTIVE_BUSINESS_ID = stringPreferencesKey("active_business_id")
         val ACTIVE_BRANCH_ID = stringPreferencesKey("active_branch_id")
         val ACTIVE_MODE = stringPreferencesKey("active_mode")
@@ -65,6 +69,8 @@ class SessionPreferences(private val context: Context) {
             refreshToken = encRefresh?.let { TokenCrypto.decrypt(it).ifBlank { null } },
             isServerAuthenticated = p[Keys.SERVER_AUTH] ?: false,
             lastSyncAt = p[Keys.LAST_SYNC_AT] ?: 0L,
+            lastSyncSeq = p[Keys.LAST_SYNC_SEQ] ?: 0L,
+            lastSyncUserId = p[Keys.LAST_SYNC_USER_ID],
             activeBusinessId = p[Keys.ACTIVE_BUSINESS_ID],
             activeBranchId = p[Keys.ACTIVE_BRANCH_ID],
             activeMode = p[Keys.ACTIVE_MODE] ?: "PERSONAL",
@@ -96,6 +102,11 @@ class SessionPreferences(private val context: Context) {
                 p.remove(Keys.REFRESH_TOKEN)
             }
             p[Keys.SERVER_AUTH] = isServerAuthenticated
+            val prevCursorUser = p[Keys.LAST_SYNC_USER_ID]
+            if (prevCursorUser != null && prevCursorUser != userId) {
+                p[Keys.LAST_SYNC_SEQ] = 0L
+            }
+            p[Keys.LAST_SYNC_USER_ID] = userId
             if (businessId != null) p[Keys.ACTIVE_BUSINESS_ID] = businessId
             if (branchId != null) p[Keys.ACTIVE_BRANCH_ID] = branchId
         }
@@ -120,11 +131,20 @@ class SessionPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.LAST_SYNC_AT] = timestamp }
     }
 
+    suspend fun setLastSyncCursor(userId: String, seq: Long) {
+        context.dataStore.edit { p ->
+            p[Keys.LAST_SYNC_USER_ID] = userId
+            p[Keys.LAST_SYNC_SEQ] = seq.coerceAtLeast(0L)
+        }
+    }
+
     suspend fun clearSession() {
         context.dataStore.edit { p ->
             p.remove(Keys.USER_ID)
             p.remove(Keys.SESSION_TOKEN)
             p.remove(Keys.REFRESH_TOKEN)
+            p.remove(Keys.LAST_SYNC_SEQ)
+            p.remove(Keys.LAST_SYNC_USER_ID)
             p[Keys.SERVER_AUTH] = false
         }
     }

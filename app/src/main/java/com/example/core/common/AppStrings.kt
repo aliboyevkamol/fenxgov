@@ -64,7 +64,22 @@ data class LocalizedStrings(
     val offlineLocalSession: String,
     val syncConflictsTitle: String,
     val keepServer: String,
-    val keepClient: String
+    val keepClient: String,
+    val otpTitle: String,
+    val otpSubtitle: String,
+    val otpSendCode: String,
+    val otpResend: String,
+    val otpResendIn: String,
+    val otpVerify: String,
+    val otpLoginTab: String,
+    val otpPasswordTab: String,
+    val otpInvalidCode: String,
+    val otpExpiredCode: String,
+    val otpRateLimited: String,
+    val otpSmsUnconfigured: String,
+    val otpNetworkError: String,
+    val otpPasteHint: String,
+    val otpCodeSent: String
 )
 
 fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
@@ -124,7 +139,22 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         offlineLocalSession = "Lokal oflayn sessiya",
         syncConflictsTitle = "Sinxronizatsiya ziddiyatlari",
         keepServer = "Server versiyasi",
-        keepClient = "Lokal versiya"
+        keepClient = "Lokal versiya",
+        otpTitle = "Kodni tasdiqlash",
+        otpSubtitle = "6 xonali SMS tasdiqlash kodini kiriting",
+        otpSendCode = "SMS kod yuborish",
+        otpResend = "Kodni qayta yuborish",
+        otpResendIn = "Qayta yuborish: %ds",
+        otpVerify = "Tasdiqlash",
+        otpLoginTab = "SMS kod bilan",
+        otpPasswordTab = "Parol bilan",
+        otpInvalidCode = "Tasdiqlash kodi noto‘g‘ri",
+        otpExpiredCode = "Tasdiqlash kodi muddati tugagan",
+        otpRateLimited = "Juda ko‘p urinish. Biroz kuting.",
+        otpSmsUnconfigured = "Serverda DevSMS sozlanmagan (DEVSMS_API_TOKEN kerak).",
+        otpNetworkError = "Tarmoq xatosi. Internetni tekshirib qayta urining.",
+        otpPasteHint = "SMS dan nusxalangan 6 xonali kodni joylashtirishingiz mumkin",
+        otpCodeSent = "SMS kod yuborildi"
     )
     AppLanguage.RU -> LocalizedStrings(
         appName = "PulDaftar",
@@ -182,7 +212,22 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         offlineLocalSession = "Локальная офлайн-сессия",
         syncConflictsTitle = "Конфликты синхронизации",
         keepServer = "Версия сервера",
-        keepClient = "Локальная версия"
+        keepClient = "Локальная версия",
+        otpTitle = "Подтверждение кода",
+        otpSubtitle = "Введите 6-значный SMS-код",
+        otpSendCode = "Отправить SMS-код",
+        otpResend = "Отправить повторно",
+        otpResendIn = "Повторно через %dс",
+        otpVerify = "Подтвердить",
+        otpLoginTab = "По SMS-коду",
+        otpPasswordTab = "По паролю",
+        otpInvalidCode = "Неверный код подтверждения",
+        otpExpiredCode = "Срок действия кода истёк",
+        otpRateLimited = "Слишком много попыток. Подождите немного.",
+        otpSmsUnconfigured = "DevSMS не настроен на сервере (нужен DEVSMS_API_TOKEN).",
+        otpNetworkError = "Ошибка сети. Проверьте соединение.",
+        otpPasteHint = "Можно вставить 6-значный код из SMS",
+        otpCodeSent = "SMS-код отправлен"
     )
     AppLanguage.EN -> LocalizedStrings(
         appName = "PulDaftar",
@@ -240,7 +285,22 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         offlineLocalSession = "Local offline session",
         syncConflictsTitle = "Sync Conflicts",
         keepServer = "Keep server",
-        keepClient = "Keep local"
+        keepClient = "Keep local",
+        otpTitle = "Verify Code",
+        otpSubtitle = "Enter the 6-digit SMS verification code",
+        otpSendCode = "Send SMS code",
+        otpResend = "Resend code",
+        otpResendIn = "Resend in %ds",
+        otpVerify = "Verify",
+        otpLoginTab = "With SMS code",
+        otpPasswordTab = "With password",
+        otpInvalidCode = "Invalid verification code",
+        otpExpiredCode = "Verification code has expired",
+        otpRateLimited = "Too many requests. Please wait.",
+        otpSmsUnconfigured = "DevSMS is not configured on the server (DEVSMS_API_TOKEN required).",
+        otpNetworkError = "Network error. Check your connection and retry.",
+        otpPasteHint = "You can paste a 6-digit code copied from SMS",
+        otpCodeSent = "SMS code sent"
     )
 }
 

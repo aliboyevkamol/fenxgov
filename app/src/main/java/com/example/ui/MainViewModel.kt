@@ -19,8 +19,15 @@ import java.util.UUID
 
 data class AuthFlowContext(
     val pendingTarget: String = "",
-    val pendingPurpose: String = "SIGNUP",
-    val devPreviewOtp: String? = null
+    val pendingPurpose: String = "REGISTER",
+    val devPreviewOtp: String? = null,
+    val isServerFlow: Boolean = false,
+    val pendingFullName: String = "",
+    val pendingPassword: String = "",
+    val pendingOtpCode: String = "",
+    val cooldownSeconds: Int = 60,
+    val expiresInSeconds: Int = 300,
+    val lastOtpIdempotencyKey: String = ""
 )
 
 data class PosState(
@@ -362,17 +369,110 @@ class MainViewModel(
     fun startOtp(target: String, purpose: String, onDone: (String?) -> Unit) {
         viewModelScope.launch {
             val code = repo.createOtpChallenge(target, purpose)
-            _authFlow.value = AuthFlowContext(target, purpose, code)
+            _authFlow.value = AuthFlowContext(
+                pendingTarget = target,
+                pendingPurpose = purpose,
+                devPreviewOtp = code,
+                isServerFlow = false
+            )
             onDone(code)
+        }
+    }
+
+    fun requestOtpOnline(
+        phone: String,
+        purpose: String,
+        fullName: String = "",
+        password: String = "",
+        reuseKey: Boolean = false,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        if (_authLoading.value) return
+        val baseUrl = uiState.value.prefs.backendBaseUrl
+        val prev = _authFlow.value
+        val idemKey = if (reuseKey && prev.lastOtpIdempotencyKey.isNotBlank() && prev.pendingTarget == phone && prev.pendingPurpose == purpose) {
+            prev.lastOtpIdempotencyKey
+        } else {
+            SecurityUtils.generateIdempotencyKey()
+        }
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+                when (val r = repo.requestServerOtp(baseUrl, phone, purpose, idemKey)) {
+                    is RepoResult.Ok -> {
+                        _authFlow.value = AuthFlowContext(
+                            pendingTarget = SecurityUtils.normalizePhone(phone),
+                            pendingPurpose = purpose.uppercase(),
+                            devPreviewOtp = null,
+                            isServerFlow = true,
+                            pendingFullName = fullName.ifBlank { prev.pendingFullName },
+                            pendingPassword = password.ifBlank { prev.pendingPassword },
+                            cooldownSeconds = r.data.cooldownSeconds.coerceAtLeast(1),
+                            expiresInSeconds = r.data.expiresInSeconds.coerceAtLeast(60),
+                            lastOtpIdempotencyKey = idemKey
+                        )
+                        onResult(true, null)
+                    }
+                    is RepoResult.Err -> onResult(false, r.message)
+                }
+            } finally {
+                _authLoading.value = false
+            }
         }
     }
 
     fun verifyOtp(code: String, onResult: (Boolean, String?) -> Unit) {
         val ctx = _authFlow.value
+        if (ctx.isServerFlow) {
+            completeServerOtpStep(code, onResult)
+            return
+        }
         viewModelScope.launch {
             when (val r = repo.verifyOtpChallenge(ctx.pendingTarget, ctx.pendingPurpose, code)) {
                 is RepoResult.Ok -> onResult(true, null)
                 is RepoResult.Err -> onResult(false, r.message)
+            }
+        }
+    }
+
+    private fun completeServerOtpStep(code: String, onResult: (Boolean, String?) -> Unit) {
+        if (_authLoading.value) return
+        val ctx = _authFlow.value
+        val baseUrl = uiState.value.prefs.backendBaseUrl
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+                when (ctx.pendingPurpose.uppercase()) {
+                    "REGISTER", "SIGNUP" -> {
+                        when (val r = repo.registerWithServerOtp(baseUrl, ctx.pendingFullName, ctx.pendingTarget, ctx.pendingPassword, code)) {
+                            is RepoResult.Ok -> {
+                                _authFlow.value = AuthFlowContext()
+                                onResult(true, null)
+                            }
+                            is RepoResult.Err -> onResult(false, r.message)
+                        }
+                    }
+                    "LOGIN" -> {
+                        when (val r = repo.loginWithServerOtp(baseUrl, ctx.pendingTarget, code)) {
+                            is RepoResult.Ok -> {
+                                _authFlow.value = AuthFlowContext()
+                                onResult(true, null)
+                            }
+                            is RepoResult.Err -> onResult(false, r.message)
+                        }
+                    }
+                    else -> {
+                        when (val r = repo.verifyServerOtp(baseUrl, ctx.pendingTarget, ctx.pendingPurpose, code)) {
+                            is RepoResult.Ok -> {
+                                _authFlow.value = ctx.copy(pendingOtpCode = code.trim())
+                                onResult(true, null)
+                            }
+                            is RepoResult.Err -> onResult(false, r.message)
+                        }
+                    }
+                }
+            } finally {
+                _authLoading.value = false
             }
         }
     }
@@ -396,9 +496,27 @@ class MainViewModel(
     }
 
     fun resetPassword(newPassword: String, onResult: (Boolean, String?) -> Unit) {
-        val target = _authFlow.value.pendingTarget
+        val ctx = _authFlow.value
+        if (ctx.isServerFlow) {
+            val baseUrl = uiState.value.prefs.backendBaseUrl
+            viewModelScope.launch {
+                _authLoading.value = true
+                try {
+                    when (val r = repo.resetPasswordWithServerOtp(baseUrl, ctx.pendingTarget, ctx.pendingOtpCode, newPassword)) {
+                        is RepoResult.Ok -> {
+                            _authFlow.value = AuthFlowContext()
+                            onResult(true, null)
+                        }
+                        is RepoResult.Err -> onResult(false, r.message)
+                    }
+                } finally {
+                    _authLoading.value = false
+                }
+            }
+            return
+        }
         viewModelScope.launch {
-            when (val r = repo.resetPassword(target, newPassword)) {
+            when (val r = repo.resetPassword(ctx.pendingTarget, newPassword)) {
                 is RepoResult.Ok -> onResult(true, null)
                 is RepoResult.Err -> onResult(false, r.message)
             }

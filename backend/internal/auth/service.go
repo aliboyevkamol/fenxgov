@@ -12,12 +12,14 @@ import (
 	"puldaftar/backend/internal/audit"
 	"puldaftar/backend/internal/config"
 	"puldaftar/backend/internal/database"
+	"puldaftar/backend/internal/sms"
 )
 
 type Service struct {
 	db             *database.DB
 	cfg            config.Config
 	googleVerifier GoogleTokenVerifier
+	smsProvider    sms.Provider
 }
 
 func NewService(db *database.DB, cfg config.Config) *Service {
@@ -543,92 +545,6 @@ func (s *Service) RevokeSession(ctx context.Context, userID, targetSessionID str
 		return errors.New("session not found")
 	}
 	return nil
-}
-
-func (s *Service) RequestOTP(ctx context.Context, target, purpose string) error {
-	if s.cfg.SMSProvider == "" || s.cfg.SMSAPIKey == "" {
-		return errors.New("SMS provider is not configured on server")
-	}
-	code, err := GenerateOTPCode()
-	if err != nil {
-		return err
-	}
-	hash, err := HashPassword(code)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Pool.Exec(ctx, `
-		INSERT INTO otp_challenges (target, purpose, code_hash, expires_at)
-		VALUES ($1, $2, $3, NOW() + INTERVAL '5 minutes')
-	`, NormalizePhone(target), strings.ToUpper(purpose), hash)
-	return err
-}
-
-func (s *Service) VerifyOTP(ctx context.Context, target, purpose, code string) error {
-	normTarget := NormalizePhone(target)
-	if normTarget == "" {
-		normTarget = NormalizeEmail(target)
-	}
-	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		var id, codeHash string
-		var attempts, maxAttempts int
-		var expiresAt time.Time
-		if err := tx.QueryRow(ctx, `
-			SELECT id, code_hash, attempts, max_attempts, expires_at
-			FROM otp_challenges
-			WHERE target = $1 AND purpose = $2 AND verified_at IS NULL
-			ORDER BY created_at DESC LIMIT 1 FOR UPDATE
-		`, normTarget, strings.ToUpper(purpose)).Scan(&id, &codeHash, &attempts, &maxAttempts, &expiresAt); err != nil {
-			return errors.New("otp challenge not found")
-		}
-		if time.Now().UTC().After(expiresAt) {
-			return errors.New("otp code expired")
-		}
-		if attempts >= maxAttempts {
-			return errors.New("otp attempt limit exceeded")
-		}
-		if !VerifyPassword(strings.TrimSpace(code), codeHash) {
-			_, _ = tx.Exec(ctx, `UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = $1`, id)
-			return errors.New("invalid otp code")
-		}
-		_, err := tx.Exec(ctx, `UPDATE otp_challenges SET attempts = attempts + 1, verified_at = NOW() WHERE id = $1`, id)
-		return err
-	})
-}
-
-func (s *Service) ResetPassword(ctx context.Context, contact, otpCode, newPassword, ip, reqID string) error {
-	if err := s.VerifyOTP(ctx, contact, "RESET", otpCode); err != nil {
-		return err
-	}
-	hash, err := HashPassword(newPassword)
-	if err != nil {
-		return err
-	}
-	normPhone := NormalizePhone(contact)
-	normEmail := NormalizeEmail(contact)
-	var userID string
-	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `
-			UPDATE users SET password_hash = $1, has_password = TRUE, updated_at = NOW()
-			WHERE (phone = $2 AND $2 != '') OR (LOWER(email) = $3 AND $3 != '')
-			RETURNING id
-		`, hash, normPhone, normEmail).Scan(&userID); err != nil {
-			return errors.New("user not found")
-		}
-		// Revoke all existing sessions after password reset
-		_, _ = tx.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
-		return audit.RecordTx(ctx, tx, audit.Entry{
-			ActorID:    &userID,
-			ActorType:  "USER",
-			Action:     "PASSWORD_RESET",
-			EntityType: "USER",
-			EntityID:   userID,
-			Summary:    "Password reset via verified OTP; all sessions revoked",
-			IPAddress:  ip,
-			RequestID:  reqID,
-		})
-	})
-	return err
 }
 
 func (s *Service) BootstrapAdmin(ctx context.Context) error {

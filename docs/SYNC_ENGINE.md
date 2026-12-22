@@ -1,28 +1,37 @@
-# PulDaftar 2.0 — Offline-First Sync Engine
+# PulDaftar 2.0 — Sinxronizatsiya Dvigateli (Push + Incremental Pull & Merge)
 
-## Architecture
+## 1. Arxitektura
 
-1. **Android Local Queue (Room v4)**:
-   - Every local mutation enqueues a `SyncQueueEntity` inside the same Room `withTransaction` block as the domain write.
-   - Each record includes: `idempotencyKey` (unique index), `scope` (`PERSONAL` | `BUSINESS`), `businessId`, `entityType`, `entityId`, `operation`, `entityVersion`, `payloadJson`, `status` (`PENDING`, `PROCESSING`, `SYNCED`, `FAILED`, `CONFLICT`), `retries`, `lastError`, `createdAt`, `updatedAt`.
-   - `SyncPayloadBuilder.kt` serializes all 17 entities using exact integer UZS minor units (`Long`, never `Double`/`Float`).
+PulDaftar 2.0 **offline-first** tamoyilida ishlaydi: barcha yozuvlar avval lokal Room SQLite bazasiga tranzaksiya bilan yoziladi va `sync_queue` jadvaliga `idempotencyKey` bilan navbatga qo‘yiladi.
 
-2. **Background Worker & Token Rotation**:
-   - `SyncScheduler.schedulePeriodic(context)` runs `SyncWorker` every 15 minutes with `NetworkType.CONNECTED` and exponential backoff.
-   - On launch, `SyncWorker` calls `resetStuckProcessing()` to recover operations interrupted by a crash or process kill.
-   - `SyncWorker` safely skips upload when in local offline-only mode (`!isServerAuthenticated`).
-   - `TokenRefreshAuthenticator` guards `/auth/refresh` behind a coroutine `Mutex` so concurrent 401 responses rotate the JWT once and mark the server session expired cleanly on 401/403 from refresh.
+### Push (`POST /api/v1/sync/batch`)
+1. `SyncWorker` (WorkManager, 15 daqiqalik davriy + darhol ishga tushirish, exponential backoff) yoki foydalanuvchi tugmasi `attemptServerSync()` ni chaqiradi.
+2. Yuborilayotgan elementlar `PROCESSING` holatiga o‘tkaziladi (`resetStuckProcessing()` crashdan keyin qayta tiklaydi).
+3. Har bir operatsiya serverga `idempotencyKey`, `scope` (`PERSONAL`/`BUSINESS`), `businessId`, `entityType`, `entityId`, `operation`, `clientVersion`, `payloadJson` bilan yuboriladi.
+4. Backend (`backend/internal/sync/service.go` + `appliers.go`):
+   - `RequiredPermission` jadvali bo‘yicha ruxsatni tekshiradi.
+   - `BUSINESS` scope uchun `AuthorizeWithBranch` va `CheckApprovalLimit` ni qo‘llaydi.
+   - Haqiqiy PostgreSQL jadvaliga `pgx.Tx` ichida yozadi (yozish xato bersa `ACCEPTED` belgilanmaydi!).
+   - `clientVersion < maxServerVer` bo‘lsa, `sync_conflicts` jadvaliga yozadi va `CONFLICT` qaytaradi.
+5. Android faqat server aniq `acceptedKeys` da qaytargan yozuvlarni `SYNCED` deb belgilaydi.
 
-3. **Transactional Server Push (`POST /api/v1/sync/batch`)**:
-   - Authenticates user JWT and runs each operation inside a PostgreSQL `pgx.Tx`.
-   - Enforces `RequiredPermission(scope, entityType, operation)` + `AuthorizeWithBranch` + `CheckApprovalLimit` for `BUSINESS` operations.
-   - Checks user-isolated idempotency before applying.
-   - Resolves non-UUID client IDs deterministically via tenant-scoped UUIDv5 (`resolveUUID`).
-   - Checks optimistic `version` mismatches and writes full JSON conflict records into `sync_conflicts` with `reason`.
-   - Writes into real PostgreSQL domain tables (`wallets`, `financial_transactions`, `products`, `stock_batches`, `stock_movements`, `sales`, `sale_items`, `purchases`, `purchase_items`, `contacts`, `debts`, `debt_repayments`, `service_items`, `service_orders`, `branches`, `businesses`, `business_memberships`).
-   - Marks `ACCEPTED` strictly after the domain write succeeds.
-   - Returns explicit per-key `acceptedKeys`, `conflictKeys`, `rejectedKeys`, and `errors` map.
+### Incremental Pull & Merge (`GET /api/v1/sync/changes`)
+1. Push tugagandan so‘ng `pullServerChanges()` ishga tushadi.
+2. `SessionPreferences` (DataStore) da **har bir foydalanuvchi uchun alohida** `lastSyncSeq` va `lastSyncUserId` saqlanadi:
+   - Akkaunt almashtirilganda yoki `clearSession()` (logout) bo‘lganda kursor `0` ga qaytariladi — boshqa foydalanuvchining kursori hech qachon ishlatilmaydi.
+3. Serverdan `sinceSeq` dan keyingi `ACCEPTED` o‘zgarishlar 100 talik sahifalarda (`limit=100`, `clientVersion` maydoni bilan) olinadi.
+4. Har bir sahifa `db.withTransaction { SyncPullApplier.applyChanges(...) }` ichida qo‘llaniladi:
+   - **Echo Loop Yo‘q**: `SyncPullApplier` hech qachon `dao.enqueueSync(...)` ni chaqirmaydi! Shuningdek, ushbu qurilmada allaqachon `SYNCED` bo‘lgan `idempotencyKey` lar o‘tkazib yuboriladi.
+   - **Lokal tahrirni saqlash**: agar `sync_queue` da shu `entityType + entityId` uchun `PENDING`/`PROCESSING`/`FAILED`/`CONFLICT` yozuv mavjud bo‘lsa, lokal ma’lumot ustidan yozilmaydi — o‘rniga `sync_conflicts` jadvaliga `clientPayloadJson` va `serverPayloadJson` bilan ochiq ziddiyat yoziladi.
+   - **Validatsiya**: noma’lum `scope`, `businessId` yetishmasligi, manfiy summa yoki yaroqsiz JSON rad etiladi.
+5. **`lastSyncSeq` faqat Room tranzaksiyasi muvaffaqiyatli commit bo‘lgandan keyin** yangilanadi. Crash yuz bersa, keyingi sinxronizatsiyada xavfsiz davom etadi.
 
-4. **Conflict Resolution**:
-   - **Android (`BackupRestoreScreen`)**: displays live queue counts (`PENDING`, `PROCESSING`, `SYNCED`, `FAILED`, `CONFLICT`), last sync timestamp, and open conflict cards with **Server versiyasi** (`RESOLVED_SERVER`) and **Lokal versiya** (`RESOLVED_CLIENT`, which re-enqueues the preserved `clientPayloadJson` with `entityVersion + 1`).
-   - **Admin Panel (`admin/app/page.tsx`)**: displays **business-only** sync conflicts (`business_id IS NOT NULL`) with `KEEP_SERVER`, `KEEP_CLIENT`, and `MERGED` actions and full audit logging. Personal finance payloads are never exposed.
+## 2. Qo‘llab-quvvatlanadigan Entitylar (17 ta)
+
+`WALLET` / `PERSONAL_WALLET` / `BUSINESS_WALLET`, `TRANSACTION` / `PERSONAL_TRANSACTION` / `BUSINESS_TRANSACTION`, `PRODUCT`, `STOCK_BATCH`, `STOCK_MOVEMENT`, `SALE`, `SALE_ITEM`, `PURCHASE`, `PURCHASE_ITEM`, `CONTACT` / `CUSTOMER` / `SUPPLIER`, `DEBT`, `DEBT_REPAYMENT`, `SERVICE_ITEM`, `SERVICE_ORDER`, `BRANCH`, `BUSINESS`, `EMPLOYEE`.
+
+## 3. Verifikatsiya
+
+- `PulDaftarPullSyncAndOtpTest` (5 ta Robolectric test, `@Config(sdk = [36])`) — echo loop yo‘qligi, ziddiyatlarni saqlash, `SYNCED` keyni o‘tkazib yuborish, noto‘g‘ri scope/manfiy summani rad etish, transfer balans butunligi — **5/5 o‘tdi**.
+- `PulDaftarSyncAndAuthTest` (6 ta test) — **6/6 o‘tdi**.
+- Real 2-qurilma live PostgreSQL E2E testi — `BLOCKED` (ushbu konteynerda Go/PostgreSQL yo‘q).

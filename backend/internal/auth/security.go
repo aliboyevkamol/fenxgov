@@ -73,17 +73,51 @@ func GenerateOTPCode() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()+100000), nil
 }
 
-func NormalizePhone(phone string) string {
+// HashOTPCode produces a domain-separated HMAC-SHA256 bound to normalized phone digits and purpose.
+func HashOTPCode(secret, phoneDigits, purpose, code string) string {
+	keyMac := hmac.New(sha256.New, []byte(secret))
+	keyMac.Write([]byte("puldaftar-otp-v1"))
+	derivedKey := keyMac.Sum(nil)
+
+	mac := hmac.New(sha256.New, derivedKey)
+	mac.Write([]byte(strings.ToUpper(strings.TrimSpace(purpose))))
+	mac.Write([]byte(":"))
+	mac.Write([]byte(strings.TrimSpace(phoneDigits)))
+	mac.Write([]byte(":"))
+	mac.Write([]byte(strings.TrimSpace(code)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyOTPCode compares HMAC-SHA256 digests in constant time.
+func VerifyOTPCode(secret, phoneDigits, purpose, code, expectedHex string) bool {
+	if secret == "" || phoneDigits == "" || purpose == "" || code == "" || expectedHex == "" {
+		return false
+	}
+	got := HashOTPCode(secret, phoneDigits, purpose, code)
+	return hmac.Equal([]byte(got), []byte(expectedHex))
+}
+
+func NormalizePhoneDigits(phone string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(phone) {
 		if r >= '0' && r <= '9' {
 			b.WriteRune(r)
 		}
 	}
-	if b.Len() == 0 {
+	digits := b.String()
+	// Normalize 9-digit local Uzbekistan numbers (e.g. 901234567 -> 998901234567)
+	if len(digits) == 9 {
+		digits = "998" + digits
+	}
+	return digits
+}
+
+func NormalizePhone(phone string) string {
+	digits := NormalizePhoneDigits(phone)
+	if digits == "" {
 		return ""
 	}
-	return "+" + b.String()
+	return "+" + digits
 }
 
 func NormalizeEmail(email string) string {

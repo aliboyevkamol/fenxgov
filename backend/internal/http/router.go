@@ -16,6 +16,7 @@ import (
 	"puldaftar/backend/internal/database"
 	"puldaftar/backend/internal/finance"
 	"puldaftar/backend/internal/middleware"
+	"puldaftar/backend/internal/sms"
 	"puldaftar/backend/internal/sync"
 )
 
@@ -84,6 +85,9 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/auth/logout", requireUser(s.handleLogout))
 	mux.HandleFunc("POST /api/v1/auth/otp/request", s.rateLimit(s.handleOTPRequest))
 	mux.HandleFunc("POST /api/v1/auth/otp/verify", s.rateLimit(s.handleOTPVerify))
+	mux.HandleFunc("POST /api/v1/auth/otp/register", s.rateLimit(s.handleOTPRegister))
+	mux.HandleFunc("POST /api/v1/auth/otp/login", s.rateLimit(s.handleOTPLogin))
+	mux.HandleFunc("POST /api/v1/auth/otp/confirm", requireUser(s.handleOTPConfirm))
 	mux.HandleFunc("POST /api/v1/auth/password/reset", s.rateLimit(s.handlePasswordReset))
 	mux.HandleFunc("GET /api/v1/auth/sessions", requireUser(s.handleListSessions))
 	mux.HandleFunc("DELETE /api/v1/auth/sessions/{id}", requireUser(s.handleRevokeSession))
@@ -172,6 +176,56 @@ func mapServiceErr(w http.ResponseWriter, err error) {
 		middleware.WriteError(w, http.StatusForbidden, "GOOGLE_EMAIL_UNVERIFIED", err.Error())
 	case errors.Is(err, auth.ErrGoogleTokenInvalid):
 		middleware.WriteError(w, http.StatusUnauthorized, "INVALID_GOOGLE_TOKEN", err.Error())
+	case errors.Is(err, sms.ErrNotConfigured):
+		middleware.WriteError(w, http.StatusServiceUnavailable, "SMS_UNCONFIGURED", "DevSMS OTP provider is not configured on server")
+	case errors.Is(err, sms.ErrInvalidToken):
+		middleware.WriteError(w, http.StatusBadGateway, "SMS_AUTH_FAILED", "SMS provider authentication failed; check server configuration")
+	case errors.Is(err, sms.ErrForbidden):
+		middleware.WriteError(w, http.StatusServiceUnavailable, "SMS_REJECTED", "SMS provider rejected the request")
+	case errors.Is(err, sms.ErrProcessing):
+		middleware.WriteError(w, http.StatusConflict, "SMS_PROCESSING", "SMS request is still being processed; retry shortly with the same key")
+	case errors.Is(err, sms.ErrIdempotencyConflict):
+		middleware.WriteError(w, http.StatusUnprocessableEntity, "SMS_IDEMPOTENCY_CONFLICT", "SMS idempotency key conflict")
+	case errors.Is(err, sms.ErrRateLimited):
+		var pe *sms.ProviderError
+		if errors.As(err, &pe) && pe.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(pe.RetryAfter.Seconds())))
+		}
+		middleware.WriteError(w, http.StatusTooManyRequests, "SMS_RATE_LIMITED", "Too many SMS requests; please try again shortly")
+	case errors.Is(err, sms.ErrTemporaryUnavailable):
+		var pe *sms.ProviderError
+		if errors.As(err, &pe) && pe.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(pe.RetryAfter.Seconds())))
+		}
+		middleware.WriteError(w, http.StatusServiceUnavailable, "SMS_UNAVAILABLE", "SMS service is temporarily unavailable")
+	case errors.Is(err, sms.ErrUnknownOutcome):
+		middleware.WriteError(w, http.StatusBadGateway, "SMS_UNKNOWN_OUTCOME", "SMS delivery outcome is unknown; retry with the same idempotency key")
+	case errors.Is(err, sms.ErrInvalidInput):
+		middleware.WriteError(w, http.StatusBadRequest, "SMS_INVALID_REQUEST", err.Error())
+	case errors.Is(err, auth.ErrOTPCooldown):
+		var oe *auth.OTPError
+		if errors.As(err, &oe) && oe.RetryAfterSeconds > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(oe.RetryAfterSeconds))
+		}
+		middleware.WriteError(w, http.StatusTooManyRequests, "OTP_COOLDOWN", err.Error())
+	case errors.Is(err, auth.ErrOTPRateLimited):
+		var oe *auth.OTPError
+		if errors.As(err, &oe) && oe.RetryAfterSeconds > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(oe.RetryAfterSeconds))
+		}
+		middleware.WriteError(w, http.StatusTooManyRequests, "OTP_RATE_LIMITED", err.Error())
+	case errors.Is(err, auth.ErrOTPInvalidPhone), errors.Is(err, auth.ErrOTPInvalidPurpose):
+		middleware.WriteError(w, http.StatusBadRequest, "OTP_INVALID_REQUEST", err.Error())
+	case errors.Is(err, auth.ErrOTPNotFound):
+		middleware.WriteError(w, http.StatusBadRequest, "OTP_NOT_FOUND", err.Error())
+	case errors.Is(err, auth.ErrOTPExpired):
+		middleware.WriteError(w, http.StatusBadRequest, "OTP_EXPIRED", err.Error())
+	case errors.Is(err, auth.ErrOTPAttemptLimit):
+		middleware.WriteError(w, http.StatusTooManyRequests, "OTP_ATTEMPTS_EXCEEDED", err.Error())
+	case errors.Is(err, auth.ErrOTPInvalidCode):
+		middleware.WriteError(w, http.StatusBadRequest, "OTP_INVALID", err.Error())
+	case errors.Is(err, auth.ErrOTPAlreadyConsumed):
+		middleware.WriteError(w, http.StatusConflict, "OTP_ALREADY_USED", err.Error())
 	default:
 		msg := err.Error()
 		if strings.Contains(msg, "not found") {
@@ -198,7 +252,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusServiceUnavailable
 	}
 	smsStatus := "unconfigured"
-	if s.cfg.SMSProvider != "" && s.cfg.SMSAPIKey != "" {
+	if s.auth.SMSConfigured() {
 		smsStatus = "configured"
 	}
 	googleStatus := "unconfigured"
@@ -206,15 +260,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		googleStatus = "configured"
 	}
 	writeOK(w, code, map[string]any{
-		"status":      map[bool]string{true: "ok", false: "degraded"}[dbStatus == "ok"],
-		"service":     "puldaftar-api",
-		"version":     "2.0.0",
-		"database":    dbStatus,
-		"authSigning": "configured",
-		"googleAuth":  googleStatus,
-		"smsProvider": smsStatus,
-		"privacyMode": "personal_finance_excluded_from_admin",
-		"timestamp":   time.Now().UTC().Format(time.RFC3339),
+		"status":          map[bool]string{true: "ok", false: "degraded"}[dbStatus == "ok"],
+		"service":         "puldaftar-api",
+		"version":         "2.0.0",
+		"database":        dbStatus,
+		"authSigning":     "configured",
+		"googleAuth":      googleStatus,
+		"smsProvider":     s.auth.SMSProviderName(),
+		"smsStatus":       smsStatus,
+		"devsmsConfigured": s.auth.SMSConfigured(),
+		"privacyMode":     "personal_finance_excluded_from_admin",
+		"timestamp":       time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
@@ -227,6 +283,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		DeviceName string `json:"deviceName"`
 	}
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// Phone-only signup requires verified DevSMS OTP via POST /api/v1/auth/otp/register.
+	if strings.TrimSpace(req.Email) == "" && strings.TrimSpace(req.Phone) != "" {
+		middleware.WriteError(w, http.StatusBadRequest, "OTP_REQUIRED", "Phone registration requires OTP verification via /api/v1/auth/otp/register")
 		return
 	}
 	pair, err := s.auth.Register(r.Context(), req.FullName, req.Phone, req.Email, req.Password, req.DeviceName, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context()))
@@ -340,21 +401,34 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOTPRequest(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Target  string `json:"target"`
-		Purpose string `json:"purpose"`
+		Phone          string `json:"phone"`
+		Target         string `json:"target"`
+		Purpose        string `json:"purpose"`
+		DeviceID       string `json:"deviceId"`
+		IdempotencyKey string `json:"idempotencyKey"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := s.auth.RequestOTP(r.Context(), req.Target, req.Purpose); err != nil {
-		middleware.WriteError(w, http.StatusNotImplemented, "SMS_UNCONFIGURED", err.Error())
+	phone := strings.TrimSpace(req.Phone)
+	if phone == "" {
+		phone = strings.TrimSpace(req.Target)
+	}
+	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(req.IdempotencyKey)
+	}
+	res, err := s.auth.RequestOTP(r.Context(), phone, req.Purpose, req.DeviceID, middleware.ClientIP(r), idemKey)
+	if err != nil {
+		mapServiceErr(w, err)
 		return
 	}
-	writeOK(w, http.StatusOK, map[string]bool{"requested": true})
+	writeOK(w, http.StatusOK, res)
 }
 
 func (s *Server) handleOTPVerify(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Phone   string `json:"phone"`
 		Target  string `json:"target"`
 		Purpose string `json:"purpose"`
 		Code    string `json:"code"`
@@ -362,11 +436,66 @@ func (s *Server) handleOTPVerify(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := s.auth.VerifyOTP(r.Context(), req.Target, req.Purpose, req.Code); err != nil {
-		middleware.WriteError(w, http.StatusBadRequest, "OTP_INVALID", err.Error())
+	phone := strings.TrimSpace(req.Phone)
+	if phone == "" {
+		phone = strings.TrimSpace(req.Target)
+	}
+	if err := s.auth.VerifyOTP(r.Context(), phone, req.Purpose, req.Code); err != nil {
+		mapServiceErr(w, err)
 		return
 	}
 	writeOK(w, http.StatusOK, map[string]bool{"verified": true})
+}
+
+func (s *Server) handleOTPRegister(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FullName   string `json:"fullName"`
+		Phone      string `json:"phone"`
+		Password   string `json:"password"`
+		OTPCode    string `json:"otpCode"`
+		DeviceName string `json:"deviceName"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	pair, err := s.auth.CompletePhoneRegistration(r.Context(), req.FullName, req.Phone, req.Password, req.OTPCode, req.DeviceName, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context()))
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusCreated, pair)
+}
+
+func (s *Server) handleOTPLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Phone      string `json:"phone"`
+		OTPCode    string `json:"otpCode"`
+		DeviceName string `json:"deviceName"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	pair, err := s.auth.LoginWithOTP(r.Context(), req.Phone, req.OTPCode, req.DeviceName, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context()))
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, pair)
+}
+
+func (s *Server) handleOTPConfirm(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Phone string `json:"phone"`
+		Code  string `json:"code"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.auth.ConfirmActionWithOTP(r.Context(), req.Phone, req.Code); err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, map[string]bool{"confirmed": true})
 }
 
 func (s *Server) handlePasswordReset(w http.ResponseWriter, r *http.Request) {

@@ -50,6 +50,7 @@ type ChangeItem struct {
 	EntityType     string          `json:"entityType"`
 	EntityID       string          `json:"entityId"`
 	Operation      string          `json:"operation"`
+	ClientVersion  int64           `json:"clientVersion"`
 	PayloadJSON    json.RawMessage `json:"payloadJson"`
 	ProcessedAt    time.Time       `json:"processedAt"`
 }
@@ -277,7 +278,7 @@ func (s *Service) ChangesSince(ctx context.Context, userID string, sinceSeq int6
 		limit = 100
 	}
 	rows, err := s.db.Pool.Query(ctx, `
-		SELECT so.seq, so.idempotency_key, so.scope, so.business_id, so.entity_type, so.entity_id, so.operation, so.payload_json, so.processed_at
+		SELECT so.seq, so.idempotency_key, so.scope, so.business_id, so.entity_type, so.entity_id, so.operation, so.client_version, so.payload_json, so.processed_at
 		FROM sync_operations so
 		LEFT JOIN business_memberships m ON m.business_id = so.business_id AND m.user_id = $1 AND m.status = 'ACTIVE'
 		WHERE so.seq > $2 AND so.status = 'ACCEPTED'
@@ -292,7 +293,7 @@ func (s *Service) ChangesSince(ctx context.Context, userID string, sinceSeq int6
 	out := make([]ChangeItem, 0)
 	for rows.Next() {
 		var c ChangeItem
-		if err := rows.Scan(&c.Seq, &c.IdempotencyKey, &c.Scope, &c.BusinessID, &c.EntityType, &c.EntityID, &c.Operation, &c.PayloadJSON, &c.ProcessedAt); err != nil {
+		if err := rows.Scan(&c.Seq, &c.IdempotencyKey, &c.Scope, &c.BusinessID, &c.EntityType, &c.EntityID, &c.Operation, &c.ClientVersion, &c.PayloadJSON, &c.ProcessedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

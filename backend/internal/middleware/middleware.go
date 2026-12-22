@@ -133,6 +133,13 @@ func (rl *RateLimiter) Allow(key string) bool {
 	now := time.Now()
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+	if len(rl.buckets) > 10000 {
+		for k, v := range rl.buckets {
+			if now.After(v.reset) {
+				delete(rl.buckets, k)
+			}
+		}
+	}
 	b, ok := rl.buckets[key]
 	if !ok || now.After(b.reset) {
 		rl.buckets[key] = &bucket{count: 1, reset: now.Add(rl.window)}

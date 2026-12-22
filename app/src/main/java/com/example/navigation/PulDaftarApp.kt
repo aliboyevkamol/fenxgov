@@ -163,13 +163,26 @@ fun PulDaftarApp(vm: MainViewModel) {
                     // SECTION 01 — Auth (9)
                     composable(Routes.WELCOME) { WelcomeScreen(vm = vm, onNavigate = go, onLoggedIn = { goRoot(Routes.PERSONAL_HOME) }) }
                     composable(Routes.SIGNUP_PHONE) {
-                        SignUpPhoneScreen(vm, back, { goRoot(Routes.PERSONAL_HOME) }, { go(Routes.SIGNUP_EMAIL) })
+                        SignUpPhoneScreen(
+                            vm = vm,
+                            onBack = back,
+                            onRegistered = { goRoot(Routes.PERSONAL_HOME) },
+                            onOtpRequired = { go(Routes.OTP_VERIFY) },
+                            onSwitchEmail = { go(Routes.SIGNUP_EMAIL) }
+                        )
                     }
                     composable(Routes.SIGNUP_EMAIL) {
                         SignUpEmailScreen(vm, back, { goRoot(Routes.PERSONAL_HOME) }, { go(Routes.SIGNUP_PHONE) })
                     }
                     composable(Routes.LOGIN) {
-                        LoginScreen(vm, back, { goRoot(Routes.PERSONAL_HOME) }, { go(Routes.FORGOT_METHOD) }, { go(Routes.SIGNUP_PHONE) })
+                        LoginScreen(
+                            vm = vm,
+                            onBack = back,
+                            onLoggedIn = { goRoot(Routes.PERSONAL_HOME) },
+                            onOtpRequired = { go(Routes.OTP_VERIFY) },
+                            onForgotPassword = { go(Routes.FORGOT_METHOD) },
+                            onGoSignUp = { go(Routes.SIGNUP_PHONE) }
+                        )
                     }
                     composable(Routes.FORGOT_METHOD) {
                         ForgotPasswordMethodScreen(back) { go(Routes.FORGOT_CONTACT) }
@@ -178,7 +191,12 @@ fun PulDaftarApp(vm: MainViewModel) {
                         ForgotPasswordContactScreen(vm, back) { go(Routes.OTP_VERIFY) }
                     }
                     composable(Routes.OTP_VERIFY) {
-                        OtpVerificationScreen(vm, authFlow, back) { go(Routes.NEW_PASSWORD) }
+                        OtpVerificationScreen(vm, authFlow, back) {
+                            when (authFlow.pendingPurpose.uppercase()) {
+                                "REGISTER", "SIGNUP", "LOGIN" -> goRoot(Routes.PERSONAL_HOME)
+                                else -> go(Routes.NEW_PASSWORD)
+                            }
+                        }
                     }
                     composable(Routes.NEW_PASSWORD) {
                         NewPasswordScreen(vm, back) { go(Routes.PASSWORD_SUCCESS) }

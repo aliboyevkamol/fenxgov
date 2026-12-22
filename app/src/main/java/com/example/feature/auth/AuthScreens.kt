@@ -40,6 +40,7 @@ import com.example.navigation.Routes
 import com.example.ui.AuthFlowContext
 import com.example.ui.MainViewModel
 import com.example.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -320,6 +321,7 @@ fun SignUpPhoneScreen(
     vm: MainViewModel,
     onBack: () -> Unit,
     onRegistered: () -> Unit,
+    onOtpRequired: () -> Unit,
     onSwitchEmail: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -379,13 +381,22 @@ fun SignUpPhoneScreen(
                 }
                 Spacer(Modifier.height(18.dp))
                 PrimaryGradientButton(
-                    text = if (useServerAuth) "Serverda hisob yaratish" else "Hisob yaratish",
+                    text = if (useServerAuth) strings.otpSendCode else "Hisob yaratish",
                     onClick = {
                         if (isLoading || localBusy) return@PrimaryGradientButton
                         error = null
                         if (useServerAuth) {
-                            vm.registerOnline(fullName, phone, "", password) { ok, msg ->
-                                if (ok) onRegistered() else error = msg
+                            when {
+                                fullName.isBlank() -> error = "Ism va familiyani kiriting"
+                                password.length < 6 -> error = "Parol kamida 6 ta belgidan iborat bo‘lsin"
+                                else -> vm.requestOtpOnline(
+                                    phone = phone,
+                                    purpose = "REGISTER",
+                                    fullName = fullName,
+                                    password = password
+                                ) { ok, msg ->
+                                    if (ok) onOtpRequired() else error = msg
+                                }
                             }
                         } else {
                             vm.register(fullName, phone, "", password, businessName) { ok, msg ->
@@ -546,6 +557,7 @@ fun LoginScreen(
     vm: MainViewModel,
     onBack: () -> Unit,
     onLoggedIn: () -> Unit,
+    onOtpRequired: () -> Unit,
     onForgotPassword: () -> Unit,
     onGoSignUp: () -> Unit
 ) {
@@ -558,6 +570,7 @@ fun LoginScreen(
     var password by remember { mutableStateOf("") }
     var showPass by remember { mutableStateOf(false) }
     var useServerAuth by remember { mutableStateOf(false) }
+    var useOtpLogin by remember { mutableStateOf(false) }
     var localBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -581,22 +594,52 @@ fun LoginScreen(
                     color = SecondaryText
                 )
                 Spacer(Modifier.height(12.dp))
-                AuthModeSelector(useServerAuth, { useServerAuth = it; error = null }, "login")
+                AuthModeSelector(useServerAuth, { useServerAuth = it; if (!it) useOtpLogin = false; error = null }, "login")
+                if (useServerAuth) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !useOtpLogin,
+                            onClick = { useOtpLogin = false; error = null },
+                            label = { Text(strings.otpPasswordTab, maxLines = 1) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("login_method_password")
+                        )
+                        FilterChip(
+                            selected = useOtpLogin,
+                            onClick = { useOtpLogin = true; error = null },
+                            label = { Text(strings.otpLoginTab, maxLines = 1) },
+                            leadingIcon = { Icon(Icons.Outlined.Sms, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("login_method_otp")
+                        )
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
-                PulDaftarTextField(contact, { contact = it }, "Telefon yoki email", leadingIcon = Icons.Outlined.AccountCircle, testTag = "login_contact_input")
-                Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(
-                    password, { password = it }, "Parol",
-                    leadingIcon = Icons.Outlined.Lock,
-                    keyboardType = KeyboardType.Password,
-                    visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showPass = !showPass }) {
-                            Icon(if (showPass) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, contentDescription = "Ko‘rsatish")
-                        }
-                    },
-                    testTag = "login_password_input"
+                    contact,
+                    { contact = it },
+                    if (useServerAuth && useOtpLogin) "Telefon raqami (+998...)" else "Telefon yoki email",
+                    leadingIcon = if (useServerAuth && useOtpLogin) Icons.Outlined.Phone else Icons.Outlined.AccountCircle,
+                    keyboardType = if (useServerAuth && useOtpLogin) KeyboardType.Phone else KeyboardType.Text,
+                    testTag = "login_contact_input"
                 )
+                if (!(useServerAuth && useOtpLogin)) {
+                    Spacer(Modifier.height(12.dp))
+                    PulDaftarTextField(
+                        password, { password = it }, "Parol",
+                        leadingIcon = Icons.Outlined.Lock,
+                        keyboardType = KeyboardType.Password,
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPass = !showPass }) {
+                                Icon(if (showPass) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, contentDescription = "Ko‘rsatish")
+                            }
+                        },
+                        testTag = "login_password_input"
+                    )
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onForgotPassword, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text("Parolni unutdingizmi?", color = PrimaryBlue)
@@ -607,17 +650,23 @@ fun LoginScreen(
                     Spacer(Modifier.height(8.dp))
                 }
                 PrimaryGradientButton(
-                    text = if (useServerAuth) "Serverga kirish" else "Kirish",
-                    icon = Icons.Filled.Login,
+                    text = when {
+                        useServerAuth && useOtpLogin -> strings.otpSendCode
+                        useServerAuth -> "Serverga kirish"
+                        else -> "Kirish"
+                    },
+                    icon = if (useServerAuth && useOtpLogin) Icons.Outlined.Sms else Icons.Filled.Login,
                     onClick = {
                         if (isLoading || localBusy) return@PrimaryGradientButton
                         error = null
-                        if (useServerAuth) {
-                            vm.loginOnline(contact, password) { ok, msg ->
+                        when {
+                            useServerAuth && useOtpLogin -> vm.requestOtpOnline(contact, "LOGIN") { ok, msg ->
+                                if (ok) onOtpRequired() else error = msg
+                            }
+                            useServerAuth -> vm.loginOnline(contact, password) { ok, msg ->
                                 if (ok) onLoggedIn() else error = msg
                             }
-                        } else {
-                            vm.login(contact, password) { ok, msg ->
+                            else -> vm.login(contact, password) { ok, msg ->
                                 if (ok) onLoggedIn() else error = msg
                             }
                         }
@@ -698,29 +747,58 @@ fun ForgotPasswordContactScreen(
     onBack: () -> Unit,
     onCodeSent: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val isLoading by vm.authLoading.collectAsStateWithLifecycle()
     var target by remember { mutableStateOf("") }
+    var useServerAuth by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
         PulDaftarTopBar(title = "Aloqa ma’lumoti", subtitle = "Tasdiqlash kodi yuborish", onBack = onBack)
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             PulDaftarCard {
                 Text("Ro‘yxatdan o‘tgan telefon raqam yoki emailni kiriting.", style = MaterialTheme.typography.bodyMedium, color = SecondaryText)
+                Spacer(Modifier.height(12.dp))
+                AuthModeSelector(useServerAuth, { useServerAuth = it; error = null }, "forgot")
                 Spacer(Modifier.height(14.dp))
-                PulDaftarTextField(target, { target = it }, "Telefon yoki email", leadingIcon = Icons.Outlined.ContactMail)
+                PulDaftarTextField(
+                    target,
+                    { target = it },
+                    if (useServerAuth) "Telefon raqami (+998...)" else "Telefon yoki email",
+                    leadingIcon = Icons.Outlined.ContactMail,
+                    keyboardType = if (useServerAuth) KeyboardType.Phone else KeyboardType.Text,
+                    testTag = "forgot_target_input"
+                )
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = ErrorRed, style = MaterialTheme.typography.bodySmall)
+                }
                 Spacer(Modifier.height(16.dp))
                 PrimaryGradientButton(
-                    text = "Kod yuborish",
+                    text = if (isLoading) "Yuborilmoqda..." else strings.otpSendCode,
                     onClick = {
-                        if (target.isNotBlank()) {
+                        if (isLoading) return@PrimaryGradientButton
+                        error = null
+                        if (target.isBlank()) {
+                            error = "Telefon raqami yoki emailni kiriting"
+                            return@PrimaryGradientButton
+                        }
+                        if (useServerAuth) {
+                            vm.requestOtpOnline(target, "RESET") { ok, msg ->
+                                if (ok) onCodeSent() else error = msg
+                            }
+                        } else {
                             vm.startOtp(target, "RESET") { onCodeSent() }
                         }
-                    }
+                    },
+                    testTag = "forgot_send_otp_btn"
                 )
             }
         }
     }
 }
 
-// 7. OTP Verification
+// 7. OTP Verification (DevSMS Universal OTP + Offline Fallback)
 @Composable
 fun OtpVerificationScreen(
     vm: MainViewModel,
@@ -728,36 +806,128 @@ fun OtpVerificationScreen(
     onBack: () -> Unit,
     onVerified: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val isLoading by vm.authLoading.collectAsStateWithLifecycle()
+
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var statusNotice by remember { mutableStateOf<String?>(if (authFlow.isServerFlow) strings.otpCodeSent else null) }
+    var remainingCooldown by remember(authFlow.lastOtpIdempotencyKey, authFlow.cooldownSeconds) {
+        mutableIntStateOf(if (authFlow.isServerFlow) authFlow.cooldownSeconds else 60)
+    }
+
+    LaunchedEffect(remainingCooldown) {
+        if (remainingCooldown > 0) {
+            delay(1000L)
+            remainingCooldown--
+        }
+    }
+
+    val submitCode: (String) -> Unit = { value ->
+        if (!isLoading) {
+            if (value.length != 6) {
+                error = strings.otpInvalidCode
+            } else {
+                error = null
+                statusNotice = null
+                vm.verifyOtp(value) { ok, msg ->
+                    if (ok) onVerified() else error = msg
+                }
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
-        PulDaftarTopBar(title = "Kodni tasdiqlash", subtitle = authFlow.pendingTarget, onBack = onBack)
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        PulDaftarTopBar(title = strings.otpTitle, subtitle = authFlow.pendingTarget, onBack = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp)
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             PulDaftarCard {
-                Text("6 xonali tasdiqlash kodini kiriting", style = MaterialTheme.typography.titleMedium, color = MainText)
+                Text(strings.otpSubtitle, style = MaterialTheme.typography.titleMedium, color = MainText)
+                Spacer(Modifier.height(4.dp))
+                Text(strings.otpPasteHint, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
                 if (!authFlow.devPreviewOtp.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    StatusBadge("Debug rejim · SMS provayder ulanmagan · Kod: ${authFlow.devPreviewOtp}", BadgeTone.WARNING)
-                } else {
-                    Spacer(Modifier.height(8.dp))
-                    StatusBadge("SMS provayder sozlanmagan. Kod yuborish backend orqali ulanadi.", BadgeTone.INFO)
+                    Spacer(Modifier.height(10.dp))
+                    StatusBadge("Oflayn lokal rejim · Kod: ${authFlow.devPreviewOtp}", BadgeTone.WARNING)
+                } else if (authFlow.isServerFlow) {
+                    Spacer(Modifier.height(10.dp))
+                    StatusBadge("DevSMS Universal OTP · ${authFlow.pendingPurpose}", BadgeTone.INFO)
                 }
-                Spacer(Modifier.height(16.dp))
-                PulDaftarTextField(code, { if (it.length <= 6) code = it }, "Tasdiqlash kodi", keyboardType = KeyboardType.Number, leadingIcon = Icons.Outlined.Pin)
-                if (error != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(error!!, color = ErrorRed, style = MaterialTheme.typography.bodySmall)
-                }
-                Spacer(Modifier.height(16.dp))
-                PrimaryGradientButton(
-                    text = "Tasdiqlash",
-                    onClick = {
-                        error = null
-                        vm.verifyOtp(code) { ok, msg ->
-                            if (ok) onVerified() else error = msg
-                        }
-                    }
+                Spacer(Modifier.height(18.dp))
+                OtpSixDigitInput(
+                    code = code,
+                    onCodeChange = {
+                        code = it
+                        if (error != null) error = null
+                    },
+                    isError = error != null,
+                    enabled = !isLoading,
+                    onComplete = submitCode
                 )
+                if (statusNotice != null && error == null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(statusNotice!!, color = SuccessGreen, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(error!!, color = ErrorRed, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                }
+                Spacer(Modifier.height(18.dp))
+                PrimaryGradientButton(
+                    text = if (isLoading) "Tekshirilmoqda..." else strings.otpVerify,
+                    onClick = { submitCode(code) },
+                    testTag = "otp_verify_btn"
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = PrimaryBlue)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    TextButton(
+                        enabled = remainingCooldown == 0 && !isLoading,
+                        onClick = {
+                            error = null
+                            if (authFlow.isServerFlow) {
+                                vm.requestOtpOnline(
+                                    phone = authFlow.pendingTarget,
+                                    purpose = authFlow.pendingPurpose,
+                                    fullName = authFlow.pendingFullName,
+                                    password = authFlow.pendingPassword
+                                ) { ok, msg ->
+                                    if (ok) {
+                                        code = ""
+                                        remainingCooldown = 60
+                                        statusNotice = strings.otpCodeSent
+                                    } else {
+                                        error = msg
+                                    }
+                                }
+                            } else {
+                                vm.startOtp(authFlow.pendingTarget, authFlow.pendingPurpose) {
+                                    code = ""
+                                    remainingCooldown = 60
+                                }
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("otp_resend_btn")
+                    ) {
+                        Text(
+                            text = if (remainingCooldown > 0) strings.otpResendIn.format(remainingCooldown) else strings.otpResend,
+                            color = if (remainingCooldown > 0) SecondaryText else PrimaryBlue,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
             }
         }
     }

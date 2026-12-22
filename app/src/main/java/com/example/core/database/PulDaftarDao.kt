@@ -308,6 +308,9 @@ interface PulDaftarDao {
     @Query("SELECT * FROM sync_queue WHERE idempotencyKey = :key LIMIT 1")
     suspend fun getSyncQueueByKey(key: String): SyncQueueEntity?
 
+    @Query("SELECT * FROM sync_queue WHERE entityType = :entityType AND entityId = :entityId AND status IN ('PENDING', 'PROCESSING', 'FAILED', 'CONFLICT') ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getPendingSyncForEntity(entityType: String, entityId: String): SyncQueueEntity?
+
     @Query("UPDATE sync_queue SET status = 'PROCESSING', updatedAt = :now WHERE idempotencyKey IN (:keys)")
     suspend fun markProcessingByKeys(keys: List<String>, now: Long = System.currentTimeMillis())
 

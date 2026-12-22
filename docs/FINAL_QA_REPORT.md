@@ -1,29 +1,33 @@
-# PulDaftar 2.0 — Final QA Report
+# PulDaftar 2.0 — Yakuniy QA Hisoboti
 
-## Verified Automatically in This Environment
+Sana: 2026-12-21
 
-| Check | Result | Details |
-| --- | --- | --- |
-| Android Compilation (`compile_applet`) | PASS | Build succeeded cleanly after all ViewModel, Compose UI, WorkManager, Credential Manager, Room v4, and Network changes. |
-| Android Unit & Robolectric Tests (`./gradlew :app:testDebugUnitTest --no-daemon`) | PASS (28/28) | `ExampleRobolectricTest` (1), `ExampleUnitTest` (1), `PulDaftarDatabaseTest` (8), `PulDaftarFinancialRulesTest` (12), `PulDaftarSyncAndAuthTest` (6). 0 skipped, 0 failures, 0 errors. |
-| Admin JSON Syntax (`admin/package.json`, `admin/tsconfig.json`) | PASS | Valid JSON (`admin JSON OK`). |
-| Root `.env.example` Leak Check | PASS | Contains Android-only template comments; zero backend secrets (`JWT_SECRET`, `POSTGRES_PASSWORD`, etc.). |
-| `google-services.json` Presence Check | ABSENT | `find . -maxdepth 4 -name "google-services.json"` returned empty. |
+## 1. Haqiqatda Ishga Tushirilgan va O‘tgan Tekshiruvlar
 
-## NOT Executed Here (Toolchain Unavailable in Container)
+| Tekshiruv | Natija | Izoh |
+|---|---|---|
+| Android `compile_applet` | **PASS** | To‘liq Gradle kompilyatsiya muvaffaqiyatli |
+| Android `./gradlew :app:testDebugUnitTest --no-daemon` | **PASS — 33/33** | 0 failure, 0 error, 0 skipped |
+| — `ExampleRobolectricTest` | 1/1 | |
+| — `ExampleUnitTest` | 1/1 | |
+| — `PulDaftarDatabaseTest` | 8/8 | Room sxema, migratsiya, CRUD |
+| — `PulDaftarFinancialRulesTest` | 12/12 | UZS integer, FEFO, byudjet, qarz |
+| — `PulDaftarPullSyncAndOtpTest` | 5/5 | Incremental pull, echo-loop yo‘qligi, ziddiyat saqlash, validatsiya, transfer & overflow |
+| — `PulDaftarSyncAndAuthTest` | 6/6 | Partial ACK, conflict, auth |
+| Admin JSON sintaksis (`package.json`, `tsconfig.json`) | **PASS** | `ADMIN_JSON_OK` |
+| Maxfiy kalitlar tekshiruvi (`grep`) | **PASS** | Hardcoded `DEVSMS_API_TOKEN` yo‘q; `app/src/main/res/` da `devsms` yo‘q |
 
-| Check | Status | Required External Command |
-| --- | --- | --- |
-| Go Vet / Race Tests / Build | NOT STARTED (no `go` binary) | `cd backend && go vet ./... && go test -race ./... && go build ./cmd/api` |
-| PostgreSQL Migrations (`001`–`004`) | NOT STARTED (no `psql` / `docker`) | `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/*.sql` |
-| Next.js TypeScript & Production Build | NOT STARTED (no `admin/node_modules`) | `cd admin && npm ci && npx tsc --noEmit && npm run build` |
-| Live Google Sign-In / Linking E2E | BLOCKED (missing `google-services.json` & Web Client ID) | See `docs/GOOGLE_AUTH_SETUP.md` |
-| Physical Device / Emulator UI Walkthrough | NOT STARTED (no ADB/emulator access in agent environment) | Verify on streaming emulator / Android device |
+## 2. Ushbu Muhitda Ishga Tushirilmagan (Tashqi Asbob / Kalit Yetishmasligi)
 
-## New Test Coverage Added (`PulDaftarSyncAndAuthTest.kt`)
-- `syncPayloadBuilder_outputsExactIntegerUzsJson`
-- `applySyncBatchResult_preservesPerKeyErrorAndClientPayload`
-- `resolveSyncConflict_keepClient_reenqueuesWithBumpedVersion`
-- `resetStuckProcessing_returnsItemsToPending`
-- `localLogin_setsServerAuthenticatedFalse`
-- `migration3To4_addsColumnsWithoutDroppingRows`
+| Tekshiruv | Holat | Sabab |
+|---|---|---|
+| Go `gofmt`, `go vet`, `go test -race`, `go build` | **BLOCKED (ishga tushirilmadi)** | Konteynerda `go` kompilyatori o‘rnatilmagan |
+| PostgreSQL migratsiya `001..005` jonli testi | **BLOCKED (ishga tushirilmadi)** | Konteynerda `psql` / Docker mavjud emas |
+| Next.js `npm ci`, `tsc --noEmit`, `npm run build` | **BLOCKED (ishga tushirilmadi)** | `admin/node_modules` o‘rnatilmagan |
+| Jonli DevSMS SMS yetkazish | **BLOCKED** | Haqiqiy `DEVSMS_API_TOKEN` berilmagan |
+| Jonli Google Sign-In | **BLOCKED** | `app/google-services.json` mavjud emas va OAuth Web Client ID kiritilmagan |
+| Real 2-qurilma E2E sinxronizatsiya | **BLOCKED** | Jonli backend + PostgreSQL + 2 emulator/qurilma yo‘q |
+
+## 3. Muhim Qoida
+
+Yuqorida `BLOCKED` deb belgilangan tekshiruvlarning birortasi uchun "o‘tdi" deb yolg‘on da’vo qilinmaydi. Ularni ishga tushirish uchun `.github/workflows/ci.yml` tayyorlangan.

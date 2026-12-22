@@ -33,7 +33,10 @@ data class HealthDto(
     val status: String,
     val version: String = "2.0.0",
     val database: String = "ok",
-    val googleAuth: String = "unconfigured"
+    val googleAuth: String = "unconfigured",
+    val smsProvider: String = "devsms",
+    val smsStatus: String = "unconfigured",
+    val devsmsConfigured: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -100,6 +103,64 @@ data class TokenPairDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class OtpRequestBody(
+    val phone: String,
+    val purpose: String,
+    val deviceId: String = "android",
+    val idempotencyKey: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class OtpRequestResponseDto(
+    val requested: Boolean = false,
+    val purpose: String = "",
+    val expiresInSeconds: Int = 300,
+    val cooldownSeconds: Int = 60,
+    val retryAfterSeconds: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class OtpVerifyBody(
+    val phone: String,
+    val purpose: String,
+    val code: String
+)
+
+@JsonClass(generateAdapter = true)
+data class OtpVerifyResponseDto(
+    val verified: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class OtpRegisterRequest(
+    val fullName: String,
+    val phone: String,
+    val password: String,
+    val otpCode: String,
+    val deviceName: String = "Android"
+)
+
+@JsonClass(generateAdapter = true)
+data class OtpLoginRequest(
+    val phone: String,
+    val otpCode: String,
+    val deviceName: String = "Android"
+)
+
+@JsonClass(generateAdapter = true)
+data class PasswordResetRequest(
+    val contact: String,
+    val otpCode: String,
+    val newPassword: String
+)
+
+@JsonClass(generateAdapter = true)
+data class OtpConfirmRequest(
+    val phone: String,
+    val code: String
+)
+
+@JsonClass(generateAdapter = true)
 data class SyncBatchRequest(
     val businessId: String? = null,
     val operations: List<SyncOperationDto>
@@ -145,6 +206,7 @@ data class SyncChangeDto(
     val entityType: String,
     val entityId: String,
     val operation: String,
+    val clientVersion: Long = 1L,
     val payloadJson: String = "{}",
     val processedAt: String = ""
 )
@@ -183,6 +245,30 @@ interface PulDaftarApi {
 
     @POST("auth/logout")
     suspend fun logout(@Header("Authorization") bearer: String): ApiResponse<Map<String, Boolean>>
+
+    @POST("auth/otp/request")
+    suspend fun requestOtp(
+        @Body body: OtpRequestBody,
+        @Header("Idempotency-Key") idempotencyKey: String = body.idempotencyKey
+    ): ApiResponse<OtpRequestResponseDto>
+
+    @POST("auth/otp/verify")
+    suspend fun verifyOtp(@Body body: OtpVerifyBody): ApiResponse<OtpVerifyResponseDto>
+
+    @POST("auth/otp/register")
+    suspend fun otpRegister(@Body body: OtpRegisterRequest): ApiResponse<TokenPairDto>
+
+    @POST("auth/otp/login")
+    suspend fun otpLogin(@Body body: OtpLoginRequest): ApiResponse<TokenPairDto>
+
+    @POST("auth/otp/confirm")
+    suspend fun otpConfirm(
+        @Header("Authorization") bearer: String,
+        @Body body: OtpConfirmRequest
+    ): ApiResponse<Map<String, Boolean>>
+
+    @POST("auth/password/reset")
+    suspend fun resetPassword(@Body body: PasswordResetRequest): ApiResponse<Map<String, Boolean>>
 
     @POST("sync/batch")
     suspend fun pushSyncBatch(

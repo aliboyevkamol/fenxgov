@@ -1,19 +1,10 @@
-# PulDaftar 2.0 — Known Limitations & External Dependencies
+# PulDaftar 2.0 — Ma’lum Cheklovlar va Tashqi Talablar
 
-1. **Missing `google-services.json` & `applicationId` Mismatch (BLOCKED)**:
-   - No `google-services.json` exists in this workspace.
-   - `R.string.google_web_client_id` is intentionally empty (`""`) until real Firebase/OAuth credentials are provided.
-   - Current Android `applicationId` is `com.aistudio.puldaftar.qxvmtk`, whereas `uz.puldaftar.app` was mentioned in the specification. Align both before releasing Google Sign-In.
-
-2. **Unavailable Local Toolchains in This Build Environment**:
-   - `go`, `docker`, `psql`, and `admin/node_modules` are not installed in this container.
-   - Backend Go tests (`google_test.go`, `sync/service_test.go`), PostgreSQL migration `004`, and Next.js build (`admin/app/page.tsx`) must be verified in GitHub Actions (`.github/workflows/ci.yml`) or your staging environment.
-
-3. **SMS / Email OTP Delivery**:
-   - Local OTP verification supports debug preview codes (`BuildConfig.DEBUG`) only; production SMS/email delivery requires connecting an external provider (e.g., Eskiz/PlayMobile/SMTP) on the backend.
-
-4. **Server-to-Client Incremental Pull UI**:
-   - `GET /api/v1/sync/changes` and Retrofit `syncChanges` exist; automatic delta pull merge into Room tables after login on a second device is documented as a follow-up enhancement.
-
-5. **Device-Level Biometric / PIN Prompt**:
-   - Security preference toggles are persisted in DataStore, while hardware `BiometricPrompt` integration should be wired before Play Store production launch.
+1. **DevSMS Live SMS (`BLOCKED`)**: `DEVSMS_API_TOKEN` taqdim etilmagan. Backend (`backend/internal/sms/devsms.go`) rasmiy `POST https://devsms.uz/api/v1/sms` endpointiga to‘liq mos holda yozilgan, ammo haqiqiy SMS yetkazish faqat serverga token qo‘yilgach tekshirilishi mumkin.
+2. **Google Sign-In (`BLOCKED`)**:
+   - `app/google-services.json` repositoriyada mavjud emas.
+   - `applicationId` hozir `com.aistudio.puldaftar.qxvmtk` (AI Studio talabi); Firebase/OAuth dagi package nomi `uz.puldaftar.app` bilan mos emas. Haqiqiy `google-services.json` / Web Client ID taqdim etilmaguncha Google Sign-In jonli ishlamaydi.
+3. **Go / PostgreSQL / Docker muhiti**: Ushbu AI Studio konteynerida `go`, `psql` va `docker` o‘rnatilmagan. `backend/internal/sms/devsms_test.go`, `backend/internal/auth/otp_test.go` va `005_devsms_otp_challenges.sql` GitHub Actions CI (`.github/workflows/ci.yml`) yoki lokal/staging serverda tekshirilishi kerak.
+4. **Next.js Admin Panel build**: `admin/node_modules` o‘rnatilmagani sababli `tsc --noEmit` va `npm run build` ushbu konteynerda bajarilmadi (JSON fayllar validatsiyadan o‘tgan).
+5. **Email OTP**: DevSMS faqat SMS kanali uchun ulangan; email orqali server OTP yuborish (SMTP/Resend/SES) hali alohida provayder talab qiladi.
+6. **PullConflict boshqaruvi**: Incremental pull konflikt yuzaga kelganda `sync_conflicts` jadvaliga ikkala payloadni yozadi; foydalanuvchi `BackupRestoreScreen` orqali `KEEP_SERVER` / `KEEP_CLIENT` ni qo‘lda tanlashi kerak.

@@ -1,27 +1,25 @@
-# PulDaftar 2.0 — Database Migrations
+# PulDaftar 2.0 — Ma’lumotlar Bazasi Migratsiyalari
 
-## PostgreSQL Migrations (`backend/migrations/`)
+## Backend PostgreSQL Migratsiyalari (`/backend/migrations/`)
 
-- `001`–`003`: Preserved untouched (no destructive edits).
-- `004_google_identities_and_sync_fixes.sql`:
-  - Creates `user_identities` table with `UNIQUE(provider, provider_subject)`, `UNIQUE(user_id, provider)`, and Row-Level Security (RLS) enabled.
-  - Adds `refresh_family_id` and `previous_token_hash` (+ indexes) to `user_sessions`.
-  - Adds `has_password` flag to `users` (supports Google-only accounts safely).
-  - Adds missing sync/ledger columns and `version BIGINT DEFAULT 1` / `updated_at` across `wallets`, `financial_transactions`, `businesses`, `branches`, `products`, `stock_batches`, `sales`, `purchases`, `contacts`, `debts`, `service_items`, `service_orders`, and `business_memberships`.
-  - Adds `reason`, `resolved_by`, and lookup indexes to `sync_conflicts`.
-  - Seeds `services.*` and `sync.push` permissions and grants them to the `OWNER` role.
+Barcha migratsiyalar **orqaga mos (backward-compatible)**, qo‘shuvchi (additive) va takroriy ishga tushirishga xavfsiz (`IF NOT EXISTS`):
 
-### Verification Status
-- `psql` is not installed in this build container. Execute migrations against a real PostgreSQL 16+ database in staging/CI before production cutover:
-  ```bash
-  for f in backend/migrations/*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"; done
-  ```
+| Fayl | Mazmuni |
+|---|---|
+| `001_initial_schema.sql` | Foydalanuvchilar, `otp_challenges`, bizneslar, filiallar, hamyonlar, tranzaksiyalar, mahsulotlar, partiyalar, savdolar, xaridlar, kontaktlar, qarzlar |
+| `002_rls_and_indexes.sql` | Row-Level Security (RLS) siyosatlari va asosiy indekslar |
+| `003_sessions_sync_admin_services.sql` | `user_sessions`, `admin_sessions`, `platform_admins`, `sync_operations`, `sync_conflicts`, xizmatlar |
+| `004_google_identities_and_sync_fixes.sql` | `user_identities`, `users.has_password`, `refresh_family_id`, `previous_token_hash`, sync constraint tuzatishlari |
+| `005_devsms_otp_challenges.sql` | `otp_challenges` jadvaliga DevSMS Universal OTP ustunlari: `phone`, `template_type`, `provider`, `provider_message_id`, `idempotency_key` (unique partial index), `device_id`, `ip_address`, `sent_at`, `consumed_at`, `invalidated_at`, `last_error` hamda cooldown/rate-limit indekslari |
 
-## Android Room Migrations (`PulDaftarDatabase.kt`)
+> `005_devsms_otp_challenges.sql` eski `target` va `verified_at` ustunlarini saqlab qoladi va raqamli telefonlarni avtomatik backfill qiladi.
 
-- Current version: `4`
-- `MIGRATION_3_4` (non-destructive):
-  - `users`: adds `isServerLinked`, `hasPassword`, `authProvider`.
-  - `sync_queue`: adds `scope`, `businessId`, `entityVersion`, `payloadJson`, `updatedAt`, plus indexes.
-  - `sync_conflicts`: adds `clientPayloadJson`, `serverPayloadJson`.
-- Verified with Robolectric JVM test (`PulDaftarSyncAndAuthTest.migration3To4_addsColumnsWithoutDroppingRows`) confirming existing rows remain intact and new columns receive safe defaults.
+## Android Room Sxema Versiyasi
+
+- Joriy versiya: **`4`** (`MIGRATION_3_4` qo‘llab-quvvatlanadi).
+- Yangi Room jadval o‘zgarishi talab qilinmadi: incremental pull kursori (`lastSyncSeq`, `lastSyncUserId`) DataStore `SessionPreferences` da saqlanadi; ziddiyatlar mavjud `sync_conflicts` jadvalida saqlanadi.
+
+## Holat
+
+- SQL migratsiya fayli yozilgan: `COMPLETE`
+- Real PostgreSQL da ishga tushirish testi: `BLOCKED` (konteynerda `psql` / Docker mavjud emas)

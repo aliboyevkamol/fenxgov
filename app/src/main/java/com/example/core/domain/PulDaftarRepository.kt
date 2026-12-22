@@ -8,9 +8,13 @@ import com.example.core.common.Permissions
 import com.example.core.common.SecurityUtils
 import com.example.core.database.*
 import com.example.core.network.*
+import com.example.core.sync.PullApplySummary
 import com.example.core.sync.SyncPayloadBuilder
+import com.example.core.sync.SyncPullApplier
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
+import org.json.JSONObject
+import retrofit2.HttpException
 import java.util.UUID
 
 sealed class RepoResult<out T> {
@@ -340,7 +344,202 @@ class PulDaftarRepository(
             logAudit(null, user.id, user.fullName, "SERVER_REGISTER", "USER", user.id, "Serverda shaxsiy hisob yaratildi")
             RepoResult.Ok(user)
         } catch (e: Exception) {
-            RepoResult.Err("Server bilan aloqa yo‘q: ${e.localizedMessage ?: "tarmoq xatosi"}")
+            RepoResult.Err(parseNetworkError(e))
+        }
+    }
+
+    // ==================== DEVSMS UNIVERSAL OTP SERVER AUTH ====================
+
+    private fun parseNetworkError(e: Exception): String {
+        if (e is HttpException) {
+            val rawBody = try { e.response()?.errorBody()?.string() } catch (_: Exception) { null }
+            if (!rawBody.isNullOrBlank()) {
+                try {
+                    val errObj = JSONObject(rawBody).optJSONObject("error")
+                    val code = errObj?.optString("code").orEmpty()
+                    val msg = errObj?.optString("message").orEmpty()
+                    return mapServerErrorCode(code, msg, e.code())
+                } catch (_: Exception) { /* fall back */ }
+            }
+            return mapServerErrorCode("", "", e.code())
+        }
+        return "Server bilan aloqa yo‘q: ${e.localizedMessage ?: "tarmoq xatosi"}"
+    }
+
+    private fun mapServerErrorCode(code: String, fallbackMsg: String, httpStatus: Int): String = when (code) {
+        "SMS_UNCONFIGURED" -> "Serverda DevSMS OTP sozlanmagan (DEVSMS_API_TOKEN kerak)."
+        "SMS_AUTH_FAILED" -> "DevSMS autentifikatsiya xatosi. Server tokenini tekshiring."
+        "SMS_REJECTED" -> "SMS provayder so‘rovni rad etdi (balans yoki shablon cheklovi)."
+        "SMS_PROCESSING" -> "SMS yuborilmoqda. Biroz kutib qayta urining."
+        "SMS_IDEMPOTENCY_CONFLICT" -> "So‘rov kaliti ziddiyati. Qaytadan kod so‘rang."
+        "SMS_RATE_LIMITED", "OTP_COOLDOWN", "OTP_RATE_LIMITED" ->
+            fallbackMsg.ifBlank { "Juda ko‘p urinish. Biroz kutib qayta urining." }
+        "SMS_UNKNOWN_OUTCOME" -> "SMS yetkazish holati noma’lum. Xuddi shu so‘rovni qayta tekshiring."
+        "SMS_UNAVAILABLE" -> "SMS xizmati vaqtincha mavjud emas."
+        "OTP_INVALID" -> "Tasdiqlash kodi noto‘g‘ri."
+        "OTP_EXPIRED" -> "Tasdiqlash kodi muddati tugagan. Yangi kod so‘rang."
+        "OTP_ATTEMPTS_EXCEEDED" -> "Urinishlar soni tugadi. Yangi kod so‘rang."
+        "OTP_ALREADY_USED" -> "Bu kod allaqachon ishlatilgan. Yangi kod so‘rang."
+        "OTP_NOT_FOUND" -> "Faol tasdiqlash kodi topilmadi. Avval kod yuboring."
+        "OTP_REQUIRED" -> "Telefon raqam orqali ro‘yxatdan o‘tish uchun SMS OTP tasdiqlash majburiy."
+        else -> when (httpStatus) {
+            429 -> fallbackMsg.ifBlank { "Juda ko‘p urinish. Biroz kuting." }
+            503 -> fallbackMsg.ifBlank { "Xizmat vaqtincha mavjud emas." }
+            else -> fallbackMsg.ifBlank { "Server xatosi (HTTP $httpStatus)" }
+        }
+    }
+
+    suspend fun requestServerOtp(
+        baseUrl: String,
+        phone: String,
+        purpose: String,
+        idempotencyKey: String = SecurityUtils.generateIdempotencyKey()
+    ): RepoResult<OtpRequestResponseDto> {
+        val normPhone = SecurityUtils.normalizePhone(phone)
+        if (normPhone.length < 10) return RepoResult.Err("To‘g‘ri telefon raqamini kiriting")
+        return try {
+            val api = NetworkFactory.createApi(baseUrl, prefs)
+            val resp = api.requestOtp(
+                OtpRequestBody(
+                    phone = normPhone,
+                    purpose = purpose.uppercase(),
+                    deviceId = "android",
+                    idempotencyKey = idempotencyKey
+                ),
+                idempotencyKey = idempotencyKey
+            )
+            val data = resp.data
+            if (!resp.success || data == null) {
+                return RepoResult.Err(mapServerErrorCode(resp.error?.code.orEmpty(), resp.error?.message.orEmpty(), 400))
+            }
+            RepoResult.Ok(data)
+        } catch (e: Exception) {
+            RepoResult.Err(parseNetworkError(e))
+        }
+    }
+
+    suspend fun verifyServerOtp(
+        baseUrl: String,
+        phone: String,
+        purpose: String,
+        code: String
+    ): RepoResult<Boolean> {
+        val normPhone = SecurityUtils.normalizePhone(phone)
+        val cleanCode = code.trim()
+        if (cleanCode.length !in 4..8 || !cleanCode.all { it.isDigit() }) {
+            return RepoResult.Err("Tasdiqlash kodi 6 xonali raqam bo‘lishi kerak")
+        }
+        return try {
+            val api = NetworkFactory.createApi(baseUrl, prefs)
+            val resp = api.verifyOtp(OtpVerifyBody(phone = normPhone, purpose = purpose.uppercase(), code = cleanCode))
+            if (!resp.success || resp.data?.verified != true) {
+                return RepoResult.Err(mapServerErrorCode(resp.error?.code.orEmpty(), resp.error?.message.orEmpty(), 400))
+            }
+            RepoResult.Ok(true)
+        } catch (e: Exception) {
+            RepoResult.Err(parseNetworkError(e))
+        }
+    }
+
+    suspend fun registerWithServerOtp(
+        baseUrl: String,
+        fullName: String,
+        phone: String,
+        password: String,
+        otpCode: String
+    ): RepoResult<UserEntity> {
+        if (fullName.isBlank()) return RepoResult.Err("Ism va familiyani kiriting")
+        if (password.length < 6) return RepoResult.Err("Parol kamida 6 ta belgidan iborat bo‘lsin")
+        val normPhone = SecurityUtils.normalizePhone(phone)
+        return try {
+            val api = NetworkFactory.createApi(baseUrl, prefs)
+            val resp = api.otpRegister(OtpRegisterRequest(fullName.trim(), normPhone, password, otpCode.trim(), "Android"))
+            val data = resp.data
+            if (!resp.success || data == null) {
+                return RepoResult.Err(mapServerErrorCode(resp.error?.code.orEmpty(), resp.error?.message.orEmpty(), 400))
+            }
+            val user = upsertServerUserLocal(
+                userId = data.userId,
+                fullName = data.fullName,
+                phone = normPhone,
+                email = data.email,
+                authProvider = "OTP",
+                hasPassword = true
+            )
+            prefs.saveSession(user.id, data.accessToken, null, null, data.refreshToken, isServerAuthenticated = true)
+            prefs.setActiveMode("PERSONAL")
+            logAudit(null, user.id, user.fullName, "OTP_REGISTER", "USER", user.id, "DevSMS OTP orqali serverda ro‘yxatdan o‘tildi")
+            RepoResult.Ok(user)
+        } catch (e: Exception) {
+            RepoResult.Err(parseNetworkError(e))
+        }
+    }
+
+    suspend fun loginWithServerOtp(
+        baseUrl: String,
+        phone: String,
+        otpCode: String
+    ): RepoResult<UserEntity> {
+        val normPhone = SecurityUtils.normalizePhone(phone)
+        return try {
+            val api = NetworkFactory.createApi(baseUrl, prefs)
+            val resp = api.otpLogin(OtpLoginRequest(normPhone, otpCode.trim(), "Android"))
+            val data = resp.data
+            if (!resp.success || data == null) {
+                return RepoResult.Err(mapServerErrorCode(resp.error?.code.orEmpty(), resp.error?.message.orEmpty(), 401))
+            }
+            val user = upsertServerUserLocal(
+                userId = data.userId,
+                fullName = data.fullName,
+                phone = normPhone,
+                email = data.email,
+                authProvider = "OTP",
+                hasPassword = true
+            )
+            prefs.saveSession(user.id, data.accessToken, null, null, data.refreshToken, isServerAuthenticated = true)
+            logAudit(null, user.id, user.fullName, "OTP_LOGIN", "SESSION", data.sessionId.take(8), "DevSMS OTP orqali kirildi")
+            RepoResult.Ok(user)
+        } catch (e: Exception) {
+            RepoResult.Err(parseNetworkError(e))
+        }
+    }
+
+    suspend fun resetPasswordWithServerOtp(
+        baseUrl: String,
+        contact: String,
+        otpCode: String,
+        newPassword: String
+    ): RepoResult<Unit> {
+        if (newPassword.length < 6) return RepoResult.Err("Yangi parol kamida 6 ta belgi bo‘lishi kerak")
+        val normContact = if (contact.contains("@")) SecurityUtils.normalizeEmail(contact) else SecurityUtils.normalizePhone(contact)
+        return try {
+            val api = NetworkFactory.createApi(baseUrl, prefs)
+            val resp = api.resetPassword(PasswordResetRequest(normContact, otpCode.trim(), newPassword))
+            if (!resp.success) {
+                return RepoResult.Err(mapServerErrorCode(resp.error?.code.orEmpty(), resp.error?.message.orEmpty(), 400))
+            }
+            RepoResult.Ok(Unit)
+        } catch (e: Exception) {
+            RepoResult.Err(parseNetworkError(e))
+        }
+    }
+
+    suspend fun confirmActionWithServerOtp(
+        baseUrl: String,
+        bearerToken: String,
+        phone: String,
+        code: String
+    ): RepoResult<Unit> {
+        val normPhone = SecurityUtils.normalizePhone(phone)
+        return try {
+            val api = NetworkFactory.createApi(baseUrl, prefs)
+            val resp = api.otpConfirm("Bearer $bearerToken", OtpConfirmRequest(normPhone, code.trim()))
+            if (!resp.success) {
+                return RepoResult.Err(mapServerErrorCode(resp.error?.code.orEmpty(), resp.error?.message.orEmpty(), 400))
+            }
+            RepoResult.Ok(Unit)
+        } catch (e: Exception) {
+            RepoResult.Err(parseNetworkError(e))
         }
     }
 
@@ -1272,39 +1471,58 @@ class PulDaftarRepository(
             }
             dao.resetStuckProcessing()
             val pending = dao.getPendingSyncItems(limit = 100)
-            if (pending.isEmpty()) {
-                prefs.setLastSyncAt(System.currentTimeMillis())
-                return RepoResult.Ok("Barcha ma’lumotlar sinxronlangan.")
-            }
-            inFlightKeys = pending.map { it.idempotencyKey }
-            dao.markProcessingByKeys(inFlightKeys)
+            var pushedAccepted = 0
+            var pushedConflicts = 0
+            var pushedRejected = 0
 
-            val req = SyncBatchRequest(
-                businessId = activeBusinessId,
-                operations = pending.map { item ->
-                    val effectiveScope = item.scope.ifBlank { if (item.businessId != null) "BUSINESS" else "PERSONAL" }
-                    SyncOperationDto(
-                        idempotencyKey = item.idempotencyKey,
-                        scope = effectiveScope,
-                        businessId = item.businessId ?: if (effectiveScope == "BUSINESS") activeBusinessId else null,
-                        entityType = item.entityType,
-                        entityId = item.entityId,
-                        operation = item.operation,
-                        clientVersion = item.entityVersion.coerceAtLeast(1L),
-                        payloadJson = item.payloadJson.ifBlank { "{}" }
-                    )
+            if (pending.isNotEmpty()) {
+                inFlightKeys = pending.map { it.idempotencyKey }
+                dao.markProcessingByKeys(inFlightKeys)
+
+                val req = SyncBatchRequest(
+                    businessId = activeBusinessId,
+                    operations = pending.map { item ->
+                        val effectiveScope = item.scope.ifBlank { if (item.businessId != null) "BUSINESS" else "PERSONAL" }
+                        SyncOperationDto(
+                            idempotencyKey = item.idempotencyKey,
+                            scope = effectiveScope,
+                            businessId = item.businessId ?: if (effectiveScope == "BUSINESS") activeBusinessId else null,
+                            entityType = item.entityType,
+                            entityId = item.entityId,
+                            operation = item.operation,
+                            clientVersion = item.entityVersion.coerceAtLeast(1L),
+                            payloadJson = item.payloadJson.ifBlank { "{}" }
+                        )
+                    }
+                )
+                val resp = api.pushSyncBatch("Bearer $bearerToken", req)
+                val body = resp.data
+                if (!resp.success || body == null) {
+                    val errMsg = resp.error?.message ?: "Server rad etdi"
+                    dao.recordSyncFailureByKeys(inFlightKeys, errMsg)
+                    return RepoResult.Err("Sinxronlash xatosi: $errMsg")
                 }
-            )
-            val resp = api.pushSyncBatch("Bearer $bearerToken", req)
-            val body = resp.data
-            if (!resp.success || body == null) {
-                val errMsg = resp.error?.message ?: "Server rad etdi"
-                dao.recordSyncFailureByKeys(inFlightKeys, errMsg)
-                return RepoResult.Err("Sinxronlash xatosi: $errMsg")
+                applySyncBatchResult(pending, body)
+                pushedAccepted = body.acceptedKeys.size
+                pushedConflicts = body.conflictKeys.size
+                pushedRejected = body.rejectedKeys.size
+                inFlightKeys = emptyList()
             }
-            applySyncBatchResult(pending, body)
+
+            // Incremental pull & merge from GET /api/v1/sync/changes (zero echo back to upload queue)
+            val currentPrefs = prefs.prefs.firstOrNull()
+            val userId = currentPrefs?.userId
+            var pullSummary = PullApplySummary()
+            if (!userId.isNullOrBlank()) {
+                pullSummary = pullServerChanges(api, bearerToken, userId, currentPrefs)
+            }
+
             prefs.setLastSyncAt(System.currentTimeMillis())
-            RepoResult.Ok("Tasdiqlandi: ${body.acceptedKeys.size}, ziddiyat: ${body.conflictKeys.size}, rad etildi: ${body.rejectedKeys.size}")
+            val totalConflicts = pushedConflicts + pullSummary.conflictCount
+            val totalRejected = pushedRejected + pullSummary.rejectedCount
+            RepoResult.Ok(
+                "Yuklandi: $pushedAccepted · Qabul qilindi: ${pullSummary.appliedCount} · Ziddiyat: $totalConflicts · Rad etildi: $totalRejected"
+            )
         } catch (e: Exception) {
             if (inFlightKeys.isNotEmpty()) {
                 dao.recordSyncFailureByKeys(inFlightKeys, e.localizedMessage ?: "Tarmoq xatosi")
@@ -1313,6 +1531,55 @@ class PulDaftarRepository(
             }
             RepoResult.Err("Server bilan aloqa yo‘q. Barcha yozuvlar telefonda xavfsiz saqlanmoqda.")
         }
+    }
+
+    /**
+     * Pulls incremental server changes in pages of 100, applies each page atomically in Room,
+     * and advances `lastSyncSeq` ONLY after the Room transaction commits.
+     */
+    suspend fun pullServerChanges(
+        api: PulDaftarApi,
+        bearerToken: String,
+        userId: String,
+        sessionPrefs: UserSessionPrefs? = null
+    ): PullApplySummary {
+        val current = sessionPrefs ?: prefs.prefs.firstOrNull()
+        var cursor = if (current?.lastSyncUserId == userId) current.lastSyncSeq else 0L
+        var totalApplied = 0
+        var totalSkipped = 0
+        var totalConflicts = 0
+        var totalRejected = 0
+
+        for (page in 0 until 20) {
+            val resp = api.syncChanges("Bearer $bearerToken", sinceSeq = cursor, limit = 100)
+            val changes = resp.data
+            if (!resp.success || changes.isNullOrEmpty()) break
+
+            val pageSummary = db.withTransaction {
+                SyncPullApplier.applyChanges(dao, userId, changes)
+            }
+            totalApplied += pageSummary.appliedCount
+            totalSkipped += pageSummary.skippedEchoCount
+            totalConflicts += pageSummary.conflictCount
+            totalRejected += pageSummary.rejectedCount
+
+            if (pageSummary.maxSeqSeen > cursor) {
+                cursor = pageSummary.maxSeqSeen
+                // Cursor advances strictly AFTER the Room transaction has committed cleanly.
+                prefs.setLastSyncCursor(userId, cursor)
+            } else {
+                break
+            }
+            if (changes.size < 100) break
+        }
+
+        return PullApplySummary(
+            appliedCount = totalApplied,
+            skippedEchoCount = totalSkipped,
+            conflictCount = totalConflicts,
+            rejectedCount = totalRejected,
+            maxSeqSeen = cursor
+        )
     }
 
     /** Applies explicit per-key ACK results from server — separated for deterministic unit testing. */

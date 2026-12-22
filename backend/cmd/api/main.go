@@ -17,6 +17,7 @@ import (
 	"puldaftar/backend/internal/database"
 	"puldaftar/backend/internal/finance"
 	httpapi "puldaftar/backend/internal/http"
+	"puldaftar/backend/internal/sms"
 	"puldaftar/backend/internal/sync"
 )
 
@@ -55,7 +56,24 @@ func main() {
 	}
 	defer db.Close()
 
+	devSMSClient, err := sms.NewDevSMSClient(sms.DevSMSConfig{
+		BaseURL:     cfg.DevSMSBaseURL,
+		APIToken:    cfg.DevSMSAPIToken,
+		ServiceName: cfg.DevSMSServiceName,
+		Enabled:     cfg.DevSMSEnabled,
+		Timeout:     time.Duration(cfg.DevSMSTimeoutSeconds) * time.Second,
+		MaxRetries:  1,
+	}, logger)
+	if err != nil {
+		logger.Error("invalid DevSMS configuration", "err", err)
+		os.Exit(1)
+	}
+
 	authSvc := auth.NewService(db, cfg)
+	authSvc.SetSMSProvider(devSMSClient)
+	if !authSvc.SMSConfigured() {
+		logger.Warn("DevSMS OTP provider is unconfigured; OTP SMS endpoints will return 503 until DEVSMS_API_TOKEN is set")
+	}
 	bizSvc := business.NewService(db)
 	finSvc := finance.NewService(db, bizSvc)
 	syncSvc := sync.NewService(db, bizSvc)

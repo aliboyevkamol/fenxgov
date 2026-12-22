@@ -23,6 +23,11 @@ type Config struct {
 	AdminBootstrapPassword string
 	SMSProvider            string
 	SMSAPIKey              string
+	DevSMSBaseURL          string
+	DevSMSAPIToken         string
+	DevSMSServiceName      string
+	DevSMSEnabled          bool
+	DevSMSTimeoutSeconds   int
 	GoogleClientIDs        []string
 	GoogleJWKSURL          string
 }
@@ -48,8 +53,13 @@ func Load() (Config, error) {
 		CORSAllowedOrigins:     splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:3000")),
 		AdminBootstrapEmail:    strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_BOOTSTRAP_EMAIL"))),
 		AdminBootstrapPassword: os.Getenv("ADMIN_BOOTSTRAP_PASSWORD"),
-		SMSProvider:            strings.TrimSpace(os.Getenv("SMS_PROVIDER")),
+		SMSProvider:            envOr("SMS_PROVIDER", "devsms"),
 		SMSAPIKey:              strings.TrimSpace(os.Getenv("SMS_API_KEY")),
+		DevSMSBaseURL:          envOr("DEVSMS_BASE_URL", "https://devsms.uz/api"),
+		DevSMSAPIToken:         strings.TrimSpace(os.Getenv("DEVSMS_API_TOKEN")),
+		DevSMSServiceName:      envOr("DEVSMS_SERVICE_NAME", "PulDaftar"),
+		DevSMSEnabled:          envBool("DEVSMS_ENABLED", true),
+		DevSMSTimeoutSeconds:   envInt("DEVSMS_TIMEOUT_SECONDS", 15),
 		GoogleClientIDs:        splitCSV(os.Getenv("GOOGLE_CLIENT_IDS")),
 		GoogleJWKSURL:          envOr("GOOGLE_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs"),
 	}
@@ -85,6 +95,15 @@ func (c Config) Validate() error {
 				return fmt.Errorf("production CORS origin must use HTTPS: %s", o)
 			}
 		}
+		if c.DevSMSEnabled && !strings.HasPrefix(strings.ToLower(c.DevSMSBaseURL), "https://") {
+			return errors.New("production DEVSMS_BASE_URL must use HTTPS")
+		}
+	}
+	if c.DevSMSTimeoutSeconds <= 0 || c.DevSMSTimeoutSeconds > 60 {
+		return errors.New("DEVSMS_TIMEOUT_SECONDS must be between 1 and 60")
+	}
+	if len(c.DevSMSServiceName) < 2 || len(c.DevSMSServiceName) > 50 {
+		return errors.New("DEVSMS_SERVICE_NAME must be between 2 and 50 characters")
 	}
 	if c.AccessTokenTTL <= 0 || c.RefreshTokenTTL <= 0 {
 		return errors.New("token TTLs must be positive")
@@ -103,6 +122,18 @@ func envInt(k string, fallback int) int {
 	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			return n
+		}
+	}
+	return fallback
+}
+
+func envBool(k string, fallback bool) bool {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv(k))); v != "" {
+		switch v {
+		case "true", "1", "yes", "on":
+			return true
+		case "false", "0", "no", "off":
+			return false
 		}
 	}
 	return fallback
