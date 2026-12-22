@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -95,6 +97,65 @@ func VerifyOTPCode(secret, phoneDigits, purpose, code, expectedHex string) bool 
 	}
 	got := HashOTPCode(secret, phoneDigits, purpose, code)
 	return hmac.Equal([]byte(got), []byte(expectedHex))
+}
+
+func derivePendingOTPKey(secret string) []byte {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("puldaftar-otp-pending-v1"))
+	return mac.Sum(nil) // 32 bytes for AES-256
+}
+
+// EncryptPendingOTPCode encrypts an OTP code with AES-256-GCM so an ambiguous DevSMS
+// request can be retried with the exact same payload and Idempotency-Key.
+// The column is cleared immediately once sent_at or invalidated_at is recorded.
+func EncryptPendingOTPCode(secret, phoneDigits, purpose, code string) (string, error) {
+	if secret == "" || phoneDigits == "" || purpose == "" || code == "" {
+		return "", errors.New("missing input for pending otp encryption")
+	}
+	block, err := aes.NewCipher(derivePendingOTPKey(secret))
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	aad := []byte(strings.ToUpper(strings.TrimSpace(purpose)) + ":" + strings.TrimSpace(phoneDigits))
+	sealed := gcm.Seal(nonce, nonce, []byte(strings.TrimSpace(code)), aad)
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+// DecryptPendingOTPCode decrypts a pending OTP code bound to (phoneDigits, purpose) via GCM AAD.
+func DecryptPendingOTPCode(secret, phoneDigits, purpose, encoded string) (string, error) {
+	if secret == "" || phoneDigits == "" || purpose == "" || encoded == "" {
+		return "", errors.New("missing input for pending otp decryption")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(derivePendingOTPKey(secret))
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
+		return "", errors.New("invalid encrypted pending otp payload")
+	}
+	nonce, ciphertext := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
+	aad := []byte(strings.ToUpper(strings.TrimSpace(purpose)) + ":" + strings.TrimSpace(phoneDigits))
+	plain, err := gcm.Open(nil, nonce, ciphertext, aad)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
 }
 
 func NormalizePhoneDigits(phone string) string {

@@ -260,17 +260,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		googleStatus = "configured"
 	}
 	writeOK(w, code, map[string]any{
-		"status":          map[bool]string{true: "ok", false: "degraded"}[dbStatus == "ok"],
-		"service":         "puldaftar-api",
-		"version":         "2.0.0",
-		"database":        dbStatus,
-		"authSigning":     "configured",
-		"googleAuth":      googleStatus,
-		"smsProvider":     s.auth.SMSProviderName(),
-		"smsStatus":       smsStatus,
+		"status":           map[bool]string{true: "ok", false: "degraded"}[dbStatus == "ok"],
+		"service":          "puldaftar-api",
+		"version":          "2.0.0",
+		"database":         dbStatus,
+		"authSigning":      "configured",
+		"googleAuth":       googleStatus,
+		"smsProvider":      s.auth.SMSProviderName(),
+		"smsStatus":        smsStatus,
 		"devsmsConfigured": s.auth.SMSConfigured(),
-		"privacyMode":     "personal_finance_excluded_from_admin",
-		"timestamp":       time.Now().UTC().Format(time.RFC3339),
+		"privacyMode":      "personal_finance_excluded_from_admin",
+		"timestamp":        time.Now().UTC().Format(time.RFC3339),
 	})
 }
 

@@ -88,3 +88,55 @@ func TestGenerateOTPCodeSixDigits(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingOTPEncryptionRoundTripAndBinding(t *testing.T) {
+	secret := "test-jwt-secret-with-more-than-32-characters!!"
+	enc1, err := EncryptPendingOTPCode(secret, "998901234567", "REGISTER", "482910")
+	if err != nil {
+		t.Fatalf("encrypt failed: %v", err)
+	}
+	enc2, err := EncryptPendingOTPCode(secret, "998901234567", "REGISTER", "482910")
+	if err != nil {
+		t.Fatalf("second encrypt failed: %v", err)
+	}
+	if enc1 == enc2 {
+		t.Fatal("expected random GCM nonce to produce distinct ciphertexts")
+	}
+	if strings.Contains(enc1, "482910") {
+		t.Fatal("ciphertext must never contain plaintext OTP code")
+	}
+	got, err := DecryptPendingOTPCode(secret, "998901234567", "REGISTER", enc1)
+	if err != nil || got != "482910" {
+		t.Fatalf("expected round-trip 482910, got %q (err=%v)", got, err)
+	}
+	if _, err := DecryptPendingOTPCode(secret, "998909999999", "REGISTER", enc1); err == nil {
+		t.Fatal("expected decryption failure for mismatched phone")
+	}
+	if _, err := DecryptPendingOTPCode(secret, "998901234567", "LOGIN", enc1); err == nil {
+		t.Fatal("expected decryption failure for mismatched purpose")
+	}
+	if _, err := DecryptPendingOTPCode("wrong-secret-012345678901234567890123456", "998901234567", "REGISTER", enc1); err == nil {
+		t.Fatal("expected decryption failure for wrong secret")
+	}
+	tampered := enc1[:len(enc1)-1]
+	if enc1[len(enc1)-1] == 'A' {
+		tampered += "B"
+	} else {
+		tampered += "A"
+	}
+	if _, err := DecryptPendingOTPCode(secret, "998901234567", "REGISTER", tampered); err == nil {
+		t.Fatal("expected decryption failure for tampered ciphertext")
+	}
+}
+
+func TestSortedOTPLockKeys(t *testing.T) {
+	keys := otpAdvisoryLockKeys("idem-1", "998901234567", "LOGIN", "10.0.0.1", "dev-1")
+	if len(keys) != 4 {
+		t.Fatalf("expected 4 lock keys, got %d (%v)", len(keys), keys)
+	}
+	for i := 1; i < len(keys); i++ {
+		if keys[i] <= keys[i-1] {
+			t.Fatalf("expected strictly sorted unique lock keys, got %v", keys)
+		}
+	}
+}

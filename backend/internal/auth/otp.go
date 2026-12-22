@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -94,6 +95,27 @@ func (s *Service) SMSProviderName() string {
 	return s.smsProvider.Name()
 }
 
+func otpAdvisoryLockKeys(idemKey, phoneDigits, canonPurpose, ipClean, deviceClean string) []string {
+	raw := []string{
+		"otp-idem:" + idemKey,
+		"otp-phone:" + phoneDigits + ":" + canonPurpose,
+	}
+	if ipClean != "" {
+		raw = append(raw, "otp-ip:"+ipClean)
+	}
+	if deviceClean != "" {
+		raw = append(raw, "otp-dev:"+deviceClean)
+	}
+	sort.Strings(raw)
+	out := raw[:0]
+	for _, k := range raw {
+		if len(out) == 0 || out[len(out)-1] != k {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 func (s *Service) RequestOTP(ctx context.Context, phoneRaw, purposeRaw, deviceID, ip, idempotencyKey string) (OTPRequestResult, error) {
 	if s.smsProvider == nil || !s.smsProvider.IsConfigured() {
 		return OTPRequestResult{}, sms.ErrNotConfigured
@@ -117,99 +139,179 @@ func (s *Service) RequestOTP(ctx context.Context, phoneRaw, purposeRaw, deviceID
 		return OTPRequestResult{}, errors.New("invalid idempotencyKey")
 	}
 
-	// Idempotent replay check: if this exact request already succeeded, do not dispatch a second SMS.
-	var alreadySent bool
-	var existingExpires time.Time
-	err = s.db.Pool.QueryRow(ctx, `
-		SELECT (sent_at IS NOT NULL), expires_at
-		FROM otp_challenges
-		WHERE idempotency_key = $1
-		LIMIT 1
-	`, idemKey).Scan(&alreadySent, &existingExpires)
-	if err == nil && alreadySent {
-		rem := int(time.Until(existingExpires).Seconds())
-		if rem < 0 {
-			rem = 0
-		}
-		return OTPRequestResult{
-			Requested:        true,
-			Purpose:          canonPurpose,
-			ExpiresInSeconds: rem,
-			CooldownSeconds:  OTPCooldownSeconds,
-		}, nil
-	}
+	var (
+		challengeID    string
+		code           string
+		expiresInSec   = OTPExpirySeconds
+		replayResult   *OTPRequestResult
+		expiredOnRetry bool
+	)
 
-	// Enforce 60s resend cooldown per (phone, purpose).
-	var lastCreated time.Time
-	if err := s.db.Pool.QueryRow(ctx, `
-		SELECT created_at
-		FROM otp_challenges
-		WHERE phone = $1 AND purpose = $2 AND invalidated_at IS NULL
-		ORDER BY created_at DESC
-		LIMIT 1
-	`, phoneDigits, canonPurpose).Scan(&lastCreated); err == nil {
-		elapsed := time.Since(lastCreated)
-		if elapsed < OTPCooldownSeconds*time.Second {
-			wait := OTPCooldownSeconds - int(elapsed.Seconds())
-			if wait < 1 {
-				wait = 1
-			}
-			return OTPRequestResult{}, &OTPError{
-				Sentinel:          ErrOTPCooldown,
-				RetryAfterSeconds: wait,
-				Message:           fmt.Sprintf("please wait %d seconds before requesting another code", wait),
+	// Serialize idempotency check, cooldown, rate limits, and challenge insert per (idemKey, phone, purpose, ip, device).
+	lockKeys := otpAdvisoryLockKeys(idemKey, phoneDigits, canonPurpose, ipClean, deviceClean)
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		for _, lk := range lockKeys {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lk); err != nil {
+				return fmt.Errorf("failed to acquire otp lock: %w", err)
 			}
 		}
-	}
 
-	window := time.Now().UTC().Add(-OTPRateWindowMinutes * time.Minute)
-	var phoneCount, ipCount, deviceCount int
-	if err := s.db.Pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM otp_challenges WHERE phone = $1 AND created_at >= $2
-	`, phoneDigits, window).Scan(&phoneCount); err == nil && phoneCount >= OTPMaxPerPhone {
-		return OTPRequestResult{}, &OTPError{
-			Sentinel:          ErrOTPRateLimited,
-			RetryAfterSeconds: OTPRateWindowMinutes * 60,
-			Message:           "too many otp requests for this phone number",
+		// Idempotent replay check: idempotency_key must stay bound to exact (phone, purpose).
+		var existingID, existingPhone, existingPurpose, pendingCodeEnc string
+		var alreadySent, alreadyInvalidated bool
+		var existingExpires time.Time
+		qErr := tx.QueryRow(ctx, `
+			SELECT id, COALESCE(phone, ''), COALESCE(purpose, ''), (sent_at IS NOT NULL), (invalidated_at IS NOT NULL), expires_at, COALESCE(pending_code_enc, '')
+			FROM otp_challenges
+			WHERE idempotency_key = $1
+			LIMIT 1
+		`, idemKey).Scan(&existingID, &existingPhone, &existingPurpose, &alreadySent, &alreadyInvalidated, &existingExpires, &pendingCodeEnc)
+		if qErr == nil {
+			if existingPhone != phoneDigits || strings.ToUpper(existingPurpose) != canonPurpose {
+				return sms.ErrIdempotencyConflict
+			}
+			rem := int(time.Until(existingExpires).Seconds())
+			if rem < 0 {
+				rem = 0
+			}
+			if alreadySent {
+				replayResult = &OTPRequestResult{
+					Requested:        true,
+					Purpose:          canonPurpose,
+					ExpiresInSeconds: rem,
+					CooldownSeconds:  OTPCooldownSeconds,
+				}
+				return nil
+			}
+			if alreadyInvalidated {
+				return sms.ErrIdempotencyConflict
+			}
+			if time.Now().UTC().After(existingExpires) {
+				if _, err := tx.Exec(ctx, `
+					UPDATE otp_challenges
+					SET invalidated_at = NOW(), pending_code_enc = NULL
+					WHERE id = $1
+				`, existingID); err != nil {
+					return fmt.Errorf("failed to expire stale otp challenge: %w", err)
+				}
+				expiredOnRetry = true
+				return nil
+			}
+			if pendingCodeEnc == "" {
+				return sms.ErrIdempotencyConflict
+			}
+			decrypted, err := DecryptPendingOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, pendingCodeEnc)
+			if err != nil {
+				return sms.ErrIdempotencyConflict
+			}
+			// Safe retry on ambiguous 409/502/503/timeout: resend exact same code & Idempotency-Key.
+			challengeID = existingID
+			code = decrypted
+			expiresInSec = rem
+			return nil
 		}
-	}
-	if ipClean != "" {
-		if err := s.db.Pool.QueryRow(ctx, `
-			SELECT COUNT(*) FROM otp_challenges WHERE ip_address = $1 AND created_at >= $2
-		`, ipClean, window).Scan(&ipCount); err == nil && ipCount >= OTPMaxPerIP {
-			return OTPRequestResult{}, &OTPError{
+		if !errors.Is(qErr, pgx.ErrNoRows) {
+			return fmt.Errorf("failed to check otp idempotency: %w", qErr)
+		}
+
+		// Enforce 60s resend cooldown per (phone, purpose). Fail closed on DB error.
+		var lastCreated time.Time
+		if err := tx.QueryRow(ctx, `
+			SELECT created_at
+			FROM otp_challenges
+			WHERE phone = $1 AND purpose = $2 AND invalidated_at IS NULL
+			ORDER BY created_at DESC
+			LIMIT 1
+		`, phoneDigits, canonPurpose).Scan(&lastCreated); err == nil {
+			elapsed := time.Since(lastCreated)
+			if elapsed < OTPCooldownSeconds*time.Second {
+				wait := OTPCooldownSeconds - int(elapsed.Seconds())
+				if wait < 1 {
+					wait = 1
+				}
+				return &OTPError{
+					Sentinel:          ErrOTPCooldown,
+					RetryAfterSeconds: wait,
+					Message:           fmt.Sprintf("please wait %d seconds before requesting another code", wait),
+				}
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("failed to verify otp cooldown: %w", err)
+		}
+
+		window := time.Now().UTC().Add(-OTPRateWindowMinutes * time.Minute)
+		var phoneCount, ipCount, deviceCount int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM otp_challenges WHERE phone = $1 AND created_at >= $2
+		`, phoneDigits, window).Scan(&phoneCount); err != nil {
+			return fmt.Errorf("failed to check phone otp rate limit: %w", err)
+		}
+		if phoneCount >= OTPMaxPerPhone {
+			return &OTPError{
 				Sentinel:          ErrOTPRateLimited,
 				RetryAfterSeconds: OTPRateWindowMinutes * 60,
-				Message:           "too many otp requests from this network",
+				Message:           "too many otp requests for this phone number",
 			}
 		}
-	}
-	if deviceClean != "" {
-		if err := s.db.Pool.QueryRow(ctx, `
-			SELECT COUNT(*) FROM otp_challenges WHERE device_id = $1 AND created_at >= $2
-		`, deviceClean, window).Scan(&deviceCount); err == nil && deviceCount >= OTPMaxPerDevice {
-			return OTPRequestResult{}, &OTPError{
-				Sentinel:          ErrOTPRateLimited,
-				RetryAfterSeconds: OTPRateWindowMinutes * 60,
-				Message:           "too many otp requests from this device",
+		if ipClean != "" {
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM otp_challenges WHERE ip_address = $1 AND created_at >= $2
+			`, ipClean, window).Scan(&ipCount); err != nil {
+				return fmt.Errorf("failed to check network otp rate limit: %w", err)
+			}
+			if ipCount >= OTPMaxPerIP {
+				return &OTPError{
+					Sentinel:          ErrOTPRateLimited,
+					RetryAfterSeconds: OTPRateWindowMinutes * 60,
+					Message:           "too many otp requests from this network",
+				}
 			}
 		}
-	}
+		if deviceClean != "" {
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM otp_challenges WHERE device_id = $1 AND created_at >= $2
+			`, deviceClean, window).Scan(&deviceCount); err != nil {
+				return fmt.Errorf("failed to check device otp rate limit: %w", err)
+			}
+			if deviceCount >= OTPMaxPerDevice {
+				return &OTPError{
+					Sentinel:          ErrOTPRateLimited,
+					RetryAfterSeconds: OTPRateWindowMinutes * 60,
+					Message:           "too many otp requests from this device",
+				}
+			}
+		}
 
-	code, err := GenerateOTPCode()
+		genCode, err := GenerateOTPCode()
+		if err != nil {
+			return err
+		}
+		codeHash := HashOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, genCode)
+		encPending, err := EncryptPendingOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, genCode)
+		if err != nil {
+			return fmt.Errorf("failed to protect pending otp code: %w", err)
+		}
+		newID := uuid.NewString()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO otp_challenges
+				(id, target, phone, purpose, template_type, code_hash, pending_code_enc, max_attempts, expires_at, provider, idempotency_key, device_id, ip_address)
+			VALUES
+				($1, $2, $3, $4, $5, $6, $7, $8, NOW() + ($9 || ' seconds')::interval, $10, $11, NULLIF($12,''), NULLIF($13,''))
+		`, newID, e164, phoneDigits, canonPurpose, int(templateType), codeHash, encPending, OTPMaxAttempts, fmt.Sprintf("%d", OTPExpirySeconds), s.smsProvider.Name(), idemKey, deviceClean, ipClean); err != nil {
+			return fmt.Errorf("failed to persist otp challenge: %w", err)
+		}
+		challengeID = newID
+		code = genCode
+		return nil
+	})
 	if err != nil {
 		return OTPRequestResult{}, err
 	}
-	codeHash := HashOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, code)
-	challengeID := uuid.NewString()
-
-	if _, err := s.db.Pool.Exec(ctx, `
-		INSERT INTO otp_challenges
-			(id, target, phone, purpose, template_type, code_hash, max_attempts, expires_at, provider, idempotency_key, device_id, ip_address)
-		VALUES
-			($1, $2, $3, $4, $5, $6, $7, NOW() + ($8 || ' seconds')::interval, $9, $10, NULLIF($11,''), NULLIF($12,''))
-	`, challengeID, e164, phoneDigits, canonPurpose, int(templateType), codeHash, OTPMaxAttempts, fmt.Sprintf("%d", OTPExpirySeconds), s.smsProvider.Name(), idemKey, deviceClean, ipClean); err != nil {
-		return OTPRequestResult{}, fmt.Errorf("failed to persist otp challenge: %w", err)
+	if expiredOnRetry {
+		return OTPRequestResult{}, ErrOTPExpired
+	}
+	if replayResult != nil {
+		return *replayResult, nil
 	}
 
 	sendRes, sendErr := s.smsProvider.SendUniversalOTP(ctx, sms.OTPSendRequest{
@@ -221,73 +323,105 @@ func (s *Service) RequestOTP(ctx context.Context, phoneRaw, purposeRaw, deviceID
 	})
 	if sendErr != nil {
 		sanitized := trimMax(sendErr.Error(), 240)
-		// Only invalidate on definitive client/auth/forbidden errors; keep ambiguous 409/502/503 traceable.
+		// Only invalidate & wipe pending ciphertext on definitive client/auth/forbidden errors;
+		// keep ambiguous 409/502/503/timeout traceable for safe retry with the exact same Idempotency-Key.
 		definitive := errors.Is(sendErr, sms.ErrInvalidInput) ||
 			errors.Is(sendErr, sms.ErrInvalidToken) ||
 			errors.Is(sendErr, sms.ErrForbidden) ||
 			errors.Is(sendErr, sms.ErrIdempotencyConflict)
 		if definitive {
-			_, _ = s.db.Pool.Exec(ctx, `
-				UPDATE otp_challenges SET last_error = $1, invalidated_at = NOW() WHERE id = $2
-			`, sanitized, challengeID)
+			if _, dbErr := s.db.Pool.Exec(ctx, `
+				UPDATE otp_challenges
+				SET last_error = $1, invalidated_at = NOW(), pending_code_enc = NULL
+				WHERE id = $2
+			`, sanitized, challengeID); dbErr != nil {
+				return OTPRequestResult{}, fmt.Errorf("%w: failed to invalidate challenge", sendErr)
+			}
 		} else {
-			_, _ = s.db.Pool.Exec(ctx, `
-				UPDATE otp_challenges SET last_error = $1 WHERE id = $2
-			`, sanitized, challengeID)
+			if _, dbErr := s.db.Pool.Exec(ctx, `
+				UPDATE otp_challenges
+				SET last_error = $1
+				WHERE id = $2
+			`, sanitized, challengeID); dbErr != nil {
+				return OTPRequestResult{}, fmt.Errorf("%w: failed to record delivery error", sendErr)
+			}
 		}
 		return OTPRequestResult{}, sendErr
 	}
 
-	// Mark sent and invalidate any older unconsumed OTP challenges for this (phone, purpose).
-	_ = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+	// Mark sent, wipe encrypted pending code, and invalidate any older unconsumed OTP challenges for this (phone, purpose).
+	// Never return success if this database transaction fails.
+	if err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			UPDATE otp_challenges
-			SET sent_at = NOW(), provider_message_id = NULLIF($1,''), last_error = NULL
+			SET sent_at = NOW(), provider_message_id = NULLIF($1,''), pending_code_enc = NULL, last_error = NULL
 			WHERE id = $2
 		`, sendRes.ProviderMessageID, challengeID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
 			UPDATE otp_challenges
-			SET invalidated_at = NOW()
+			SET invalidated_at = NOW(), pending_code_enc = NULL
 			WHERE phone = $1 AND purpose = $2 AND id <> $3 AND consumed_at IS NULL AND invalidated_at IS NULL
 		`, phoneDigits, canonPurpose, challengeID)
 		return err
-	})
+	}); err != nil {
+		return OTPRequestResult{}, fmt.Errorf("otp dispatched but failed to record sent state: %w", err)
+	}
 
 	return OTPRequestResult{
 		Requested:        true,
 		Purpose:          canonPurpose,
-		ExpiresInSeconds: OTPExpirySeconds,
+		ExpiresInSeconds: expiresInSec,
 		CooldownSeconds:  OTPCooldownSeconds,
 	}, nil
 }
 
 // VerifyOTP checks the latest active challenge without consuming it unless consume=true.
 func (s *Service) VerifyOTP(ctx context.Context, phoneRaw, purposeRaw, code string) error {
-	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		return s.checkAndConsumeOTPTx(ctx, tx, phoneRaw, purposeRaw, code, false)
-	})
+	return s.verifyOTPWithAttemptCommit(ctx, phoneRaw, purposeRaw, code, false)
 }
 
 func (s *Service) ConfirmActionWithOTP(ctx context.Context, phoneRaw, code string) error {
-	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		return s.checkAndConsumeOTPTx(ctx, tx, phoneRaw, "CONFIRM", code, true)
-	})
+	return s.verifyOTPWithAttemptCommit(ctx, phoneRaw, "CONFIRM", code, true)
 }
 
-func (s *Service) checkAndConsumeOTPTx(ctx context.Context, tx pgx.Tx, phoneRaw, purposeRaw, codeRaw string, consume bool) error {
+func (s *Service) verifyOTPWithAttemptCommit(ctx context.Context, phoneRaw, purposeRaw, code string, consume bool) error {
+	var failedChallengeID string
+	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var txErr error
+		failedChallengeID, txErr = s.checkAndConsumeOTPTx(ctx, tx, phoneRaw, purposeRaw, code, consume)
+		return txErr
+	})
+	if errors.Is(err, ErrOTPInvalidCode) && failedChallengeID != "" {
+		if recErr := s.recordFailedOTPAttempt(ctx, failedChallengeID); recErr != nil {
+			return fmt.Errorf("failed to record otp attempt: %w", recErr)
+		}
+	}
+	return err
+}
+
+func (s *Service) recordFailedOTPAttempt(ctx context.Context, challengeID string) error {
+	_, err := s.db.Pool.Exec(ctx, `
+		UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = $1 AND consumed_at IS NULL
+	`, challengeID)
+	return err
+}
+
+// checkAndConsumeOTPTx returns a non-empty failedChallengeID when the code mismatches so the caller
+// can commit the failed-attempt increment outside a rolled-back transaction (preventing brute-force resets).
+func (s *Service) checkAndConsumeOTPTx(ctx context.Context, tx pgx.Tx, phoneRaw, purposeRaw, codeRaw string, consume bool) (string, error) {
 	phoneDigits := NormalizePhoneDigits(phoneRaw)
 	if !reDigitsOnly.MatchString(phoneDigits) {
-		return ErrOTPInvalidPhone
+		return "", ErrOTPInvalidPhone
 	}
 	canonPurpose, _, err := ParseOTPPurpose(purposeRaw)
 	if err != nil {
-		return err
+		return "", err
 	}
 	code := strings.TrimSpace(codeRaw)
 	if !reCodeDigits.MatchString(code) {
-		return ErrOTPInvalidCode
+		return "", ErrOTPInvalidCode
 	}
 
 	var id, codeHash string
@@ -302,19 +436,22 @@ func (s *Service) checkAndConsumeOTPTx(ctx context.Context, tx pgx.Tx, phoneRaw,
 		LIMIT 1
 		FOR UPDATE
 	`, phoneDigits, "+"+phoneDigits, canonPurpose).Scan(&id, &codeHash, &attempts, &maxAttempts, &expiresAt, &consumedAt, &invalidatedAt); err != nil {
-		return ErrOTPNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrOTPNotFound
+		}
+		return "", fmt.Errorf("failed to load otp challenge: %w", err)
 	}
 	if consumedAt != nil {
-		return ErrOTPAlreadyConsumed
+		return "", ErrOTPAlreadyConsumed
 	}
 	if invalidatedAt != nil {
-		return ErrOTPExpired
+		return "", ErrOTPExpired
 	}
 	if time.Now().UTC().After(expiresAt) {
-		return ErrOTPExpired
+		return "", ErrOTPExpired
 	}
 	if attempts >= maxAttempts {
-		return ErrOTPAttemptLimit
+		return "", ErrOTPAttemptLimit
 	}
 
 	matched := false
@@ -324,21 +461,20 @@ func (s *Service) checkAndConsumeOTPTx(ctx context.Context, tx pgx.Tx, phoneRaw,
 		matched = VerifyOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, code, codeHash)
 	}
 	if !matched {
-		_, _ = tx.Exec(ctx, `UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = $1`, id)
-		return ErrOTPInvalidCode
+		return id, ErrOTPInvalidCode
 	}
 	if consume {
 		_, err := tx.Exec(ctx, `
 			UPDATE otp_challenges
-			SET attempts = attempts + 1, verified_at = COALESCE(verified_at, NOW()), consumed_at = NOW()
+			SET attempts = attempts + 1, verified_at = COALESCE(verified_at, NOW()), consumed_at = NOW(), pending_code_enc = NULL
 			WHERE id = $1
 		`, id)
-		return err
+		return "", err
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE otp_challenges SET verified_at = COALESCE(verified_at, NOW()) WHERE id = $1
 	`, id)
-	return err
+	return "", err
 }
 
 func (s *Service) CompletePhoneRegistration(ctx context.Context, fullName, phoneRaw, password, otpCode, deviceName, ip, reqID string) (TokenPair, error) {
@@ -363,9 +499,12 @@ func (s *Service) CompletePhoneRegistration(ctx context.Context, fullName, phone
 	}
 	refreshExp := time.Now().UTC().Add(s.cfg.RefreshTokenTTL)
 
+	var failedChallengeID string
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		if err := s.checkAndConsumeOTPTx(ctx, tx, phoneDigits, "REGISTER", otpCode, true); err != nil {
-			return err
+		var txErr error
+		failedChallengeID, txErr = s.checkAndConsumeOTPTx(ctx, tx, phoneDigits, "REGISTER", otpCode, true)
+		if txErr != nil {
+			return txErr
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO users (id, full_name, phone, password_hash, has_password, status)
@@ -397,6 +536,11 @@ func (s *Service) CompletePhoneRegistration(ctx context.Context, fullName, phone
 			RequestID:  reqID,
 		})
 	})
+	if errors.Is(err, ErrOTPInvalidCode) && failedChallengeID != "" {
+		if recErr := s.recordFailedOTPAttempt(ctx, failedChallengeID); recErr != nil {
+			return TokenPair{}, fmt.Errorf("failed to record otp attempt: %w", recErr)
+		}
+	}
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -423,9 +567,12 @@ func (s *Service) LoginWithOTP(ctx context.Context, phoneRaw, otpCode, deviceNam
 	}
 	refreshExp := time.Now().UTC().Add(s.cfg.RefreshTokenTTL)
 
+	var failedChallengeID string
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		if err := s.checkAndConsumeOTPTx(ctx, tx, phoneDigits, "LOGIN", otpCode, true); err != nil {
-			return err
+		var txErr error
+		failedChallengeID, txErr = s.checkAndConsumeOTPTx(ctx, tx, phoneDigits, "LOGIN", otpCode, true)
+		if txErr != nil {
+			return txErr
 		}
 		if err := tx.QueryRow(ctx, `
 			SELECT id, full_name, status FROM users WHERE phone = $1 LIMIT 1
@@ -452,6 +599,11 @@ func (s *Service) LoginWithOTP(ctx context.Context, phoneRaw, otpCode, deviceNam
 			RequestID:  reqID,
 		})
 	})
+	if errors.Is(err, ErrOTPInvalidCode) && failedChallengeID != "" {
+		if recErr := s.recordFailedOTPAttempt(ctx, failedChallengeID); recErr != nil {
+			return TokenPair{}, fmt.Errorf("failed to record otp attempt: %w", recErr)
+		}
+	}
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -471,9 +623,12 @@ func (s *Service) ResetPassword(ctx context.Context, contact, otpCode, newPasswo
 	normPhone := NormalizePhone(contact)
 	normEmail := NormalizeEmail(contact)
 	var userID string
-	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		if err := s.checkAndConsumeOTPTx(ctx, tx, contact, "RESET", otpCode, true); err != nil {
-			return err
+	var failedChallengeID string
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var txErr error
+		failedChallengeID, txErr = s.checkAndConsumeOTPTx(ctx, tx, contact, "RESET", otpCode, true)
+		if txErr != nil {
+			return txErr
 		}
 		if err := tx.QueryRow(ctx, `
 			UPDATE users SET password_hash = $1, has_password = TRUE, updated_at = NOW()
@@ -482,7 +637,9 @@ func (s *Service) ResetPassword(ctx context.Context, contact, otpCode, newPasswo
 		`, hash, normPhone, normEmail).Scan(&userID); err != nil {
 			return errors.New("user not found")
 		}
-		_, _ = tx.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
+		if _, err := tx.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
+			return fmt.Errorf("failed to revoke existing sessions: %w", err)
+		}
 		return audit.RecordTx(ctx, tx, audit.Entry{
 			ActorID:    &userID,
 			ActorType:  "USER",
@@ -494,6 +651,12 @@ func (s *Service) ResetPassword(ctx context.Context, contact, otpCode, newPasswo
 			RequestID:  reqID,
 		})
 	})
+	if errors.Is(err, ErrOTPInvalidCode) && failedChallengeID != "" {
+		if recErr := s.recordFailedOTPAttempt(ctx, failedChallengeID); recErr != nil {
+			return fmt.Errorf("failed to record otp attempt: %w", recErr)
+		}
+	}
+	return err
 }
 
 func trimMax(s string, max int) string {

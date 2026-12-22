@@ -95,11 +95,11 @@ func (s *Service) Authorize(ctx context.Context, userID, businessID, permission 
 }
 
 type MemberAccess struct {
-	IsOwner         bool
-	BranchScope     string // ALL or SINGLE
-	AssignedBranch  *string
+	IsOwner          bool
+	BranchScope      string // ALL or SINGLE
+	AssignedBranch   *string
 	AssignedBranches []string
-	ApprovalLimit   int64
+	ApprovalLimit    int64
 }
 
 // AuthorizeWithBranch enforces permission, active membership, and branch scope on the server.

@@ -225,14 +225,14 @@ func (s *Service) ListBranches(ctx context.Context, query string, limit, offset 
 }
 
 type AdminSyncConflictRow struct {
-	ID               string    `json:"id"`
-	IdempotencyKey   string    `json:"idempotencyKey"`
-	BusinessID       *string   `json:"businessId,omitempty"`
-	EntityType       string    `json:"entityType"`
-	EntityID         string    `json:"entityId"`
-	ResolutionStatus string    `json:"resolutionStatus"`
-	Reason           string    `json:"reason"`
-	CreatedAt        time.Time `json:"createdAt"`
+	ID               string     `json:"id"`
+	IdempotencyKey   string     `json:"idempotencyKey"`
+	BusinessID       *string    `json:"businessId,omitempty"`
+	EntityType       string     `json:"entityType"`
+	EntityID         string     `json:"entityId"`
+	ResolutionStatus string     `json:"resolutionStatus"`
+	Reason           string     `json:"reason"`
+	CreatedAt        time.Time  `json:"createdAt"`
 	ResolvedAt       *time.Time `json:"resolvedAt,omitempty"`
 }
 

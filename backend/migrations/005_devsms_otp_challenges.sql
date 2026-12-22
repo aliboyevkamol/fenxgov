@@ -12,7 +12,8 @@ ALTER TABLE otp_challenges
     ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS consumed_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS invalidated_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS last_error TEXT;
+    ADD COLUMN IF NOT EXISTS last_error TEXT,
+    ADD COLUMN IF NOT EXISTS pending_code_enc TEXT;
 
 -- Backfill phone digits from legacy target rows when missing
 UPDATE otp_challenges

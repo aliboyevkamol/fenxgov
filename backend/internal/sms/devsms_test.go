@@ -87,12 +87,12 @@ func TestDevSMSSendUniversalOTP_SuccessAndNoSecretLogging(t *testing.T) {
 
 func TestDevSMSSendUniversalOTP_StatusMappings(t *testing.T) {
 	cases := []struct {
-		name        string
-		status      int
-		body        string
-		retryAfter  string
-		wantErr     error
-		wantRetry   time.Duration
+		name       string
+		status     int
+		body       string
+		retryAfter string
+		wantErr    error
+		wantRetry  time.Duration
 	}{
 		{"invalid_token_401", http.StatusUnauthorized, `{"success":false,"message":"unauthorized"}`, "", ErrInvalidToken, 0},
 		{"forbidden_balance_403", http.StatusForbidden, `{"success":false,"message":"insufficient balance"}`, "", ErrForbidden, 0},
@@ -107,7 +107,12 @@ func TestDevSMSSendUniversalOTP_StatusMappings(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			calls := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				calls++
+				mu.Unlock()
 				if tc.retryAfter != "" {
 					w.Header().Set("Retry-After", tc.retryAfter)
 				}
@@ -117,9 +122,10 @@ func TestDevSMSSendUniversalOTP_StatusMappings(t *testing.T) {
 			defer srv.Close()
 
 			client, err := NewDevSMSClient(DevSMSConfig{
-				BaseURL:  srv.URL,
-				APIToken: "tok-123",
-				Enabled:  true,
+				BaseURL:    srv.URL,
+				APIToken:   "tok-123",
+				Enabled:    true,
+				MaxRetries: 1,
 			}, nil)
 			if err != nil {
 				t.Fatalf("init err: %v", err)
@@ -132,6 +138,9 @@ func TestDevSMSSendUniversalOTP_StatusMappings(t *testing.T) {
 			})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
+			}
+			if calls != 1 {
+				t.Fatalf("expected exactly 1 upstream call for %s (no blind retry), got %d", tc.name, calls)
 			}
 			if tc.wantRetry > 0 {
 				var pe *ProviderError
