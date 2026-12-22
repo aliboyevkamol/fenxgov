@@ -1,0 +1,54 @@
+openapi: 3.1.0
+info:
+  title: PulDaftar 2.0 REST API
+  version: 2.0.0
+  description: Financial & Business Management Ecosystem API (Uzbekistan / UZS minor units)
+servers:
+  - url: https://api.puldaftar.uz/api/v1
+paths:
+  /health:
+    get:
+      summary: Service & DB health status
+      responses:
+        "200":
+          description: OK
+  /auth/register:
+    post:
+      summary: Register account (phone or email)
+  /auth/login:
+    post:
+      summary: Authenticate with Argon2id password or OTP
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token and issue short-lived access token
+  /sync/batch:
+    post:
+      summary: Idempotent offline mutation batch upload
+      security:
+        - bearerAuth: []
+  /businesses:
+    get:
+      summary: List authorized businesses
+    post:
+      summary: Create business
+  /sales:
+    post:
+      summary: Atomic POS sale checkout with FEFO stock deduction
+  /sales/{id}/refund:
+    post:
+      summary: Traceable sale refund preserving ledger history
+  /debts/{id}/repayments:
+    post:
+      summary: Record full or partial debt repayment
+  /reports/pnl:
+    get:
+      summary: Profit and Loss summary
+  /admin/overview:
+    get:
+      summary: Admin panel metrics (requires ADMIN role)
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT

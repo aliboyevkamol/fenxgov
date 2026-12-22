@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">PulDaftar</string>
+    <string name="app_tagline">Moliyaviy va biznes boshqaruv tizimi</string>
+    <string name="cd_back">Orqaga</string>
+    <string name="cd_close">Yopish</string>
+    <string name="cd_search">Qidirish</string>
+    <string name="cd_scan_barcode">Shtrix-kod skanerlash</string>
+    <string name="cd_notifications">Bildirishnomalar</string>
+    <string name="cd_welcome_hero">PulDaftar 2.0 moliyaviy boshqaruv illyustratsiyasi</string>
+    <string name="cd_add">Qo‘shish</string>
+    <string name="cd_filter">Filtrlash</string>
+    <string name="cd_share">Ulashish</string>
+    <string name="cd_branch">Filial</string>
+</resources>

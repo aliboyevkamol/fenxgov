@@ -1,0 +1,126 @@
+package com.example.core.database
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.common.AppLanguage
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "puldaftar_prefs")
+
+data class UserSessionPrefs(
+    val userId: String? = null,
+    val sessionToken: String? = null,
+    val activeBusinessId: String? = null,
+    val activeBranchId: String? = null,
+    val activeMode: String = "BUSINESS", // PERSONAL / BUSINESS
+    val language: AppLanguage = AppLanguage.UZ,
+    val darkTheme: Boolean = false,
+    val notificationsLowStock: Boolean = true,
+    val notificationsExpiry: Boolean = true,
+    val notificationsDebtDue: Boolean = true,
+    val biometricEnabled: Boolean = false,
+    val pinEnabled: Boolean = false,
+    val backendBaseUrl: String = "https://api.puldaftar.uz/api/v1/"
+)
+
+class SessionPreferences(private val context: Context) {
+    private object Keys {
+        val USER_ID = stringPreferencesKey("user_id")
+        val SESSION_TOKEN = stringPreferencesKey("session_token")
+        val ACTIVE_BUSINESS_ID = stringPreferencesKey("active_business_id")
+        val ACTIVE_BRANCH_ID = stringPreferencesKey("active_branch_id")
+        val ACTIVE_MODE = stringPreferencesKey("active_mode")
+        val LANGUAGE = stringPreferencesKey("language")
+        val DARK_THEME = booleanPreferencesKey("dark_theme")
+        val NOTIF_LOW_STOCK = booleanPreferencesKey("notif_low_stock")
+        val NOTIF_EXPIRY = booleanPreferencesKey("notif_expiry")
+        val NOTIF_DEBT = booleanPreferencesKey("notif_debt")
+        val BIOMETRIC = booleanPreferencesKey("biometric")
+        val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
+        val BACKEND_URL = stringPreferencesKey("backend_url")
+    }
+
+    val prefs: Flow<UserSessionPrefs> = context.dataStore.data.map { p ->
+        val langCode = p[Keys.LANGUAGE] ?: "uz"
+        val lang = AppLanguage.entries.firstOrNull { it.code == langCode } ?: AppLanguage.UZ
+        UserSessionPrefs(
+            userId = p[Keys.USER_ID],
+            sessionToken = p[Keys.SESSION_TOKEN],
+            activeBusinessId = p[Keys.ACTIVE_BUSINESS_ID],
+            activeBranchId = p[Keys.ACTIVE_BRANCH_ID],
+            activeMode = p[Keys.ACTIVE_MODE] ?: "BUSINESS",
+            language = lang,
+            darkTheme = p[Keys.DARK_THEME] ?: false,
+            notificationsLowStock = p[Keys.NOTIF_LOW_STOCK] ?: true,
+            notificationsExpiry = p[Keys.NOTIF_EXPIRY] ?: true,
+            notificationsDebtDue = p[Keys.NOTIF_DEBT] ?: true,
+            biometricEnabled = p[Keys.BIOMETRIC] ?: false,
+            pinEnabled = p[Keys.PIN_ENABLED] ?: false,
+            backendBaseUrl = p[Keys.BACKEND_URL] ?: "https://api.puldaftar.uz/api/v1/"
+        )
+    }
+
+    suspend fun saveSession(userId: String, token: String, businessId: String?, branchId: String?) {
+        context.dataStore.edit { p ->
+            p[Keys.USER_ID] = userId
+            p[Keys.SESSION_TOKEN] = token
+            if (businessId != null) p[Keys.ACTIVE_BUSINESS_ID] = businessId
+            if (branchId != null) p[Keys.ACTIVE_BRANCH_ID] = branchId
+        }
+    }
+
+    suspend fun clearSession() {
+        context.dataStore.edit { p ->
+            p.remove(Keys.USER_ID)
+            p.remove(Keys.SESSION_TOKEN)
+        }
+    }
+
+    suspend fun setActiveMode(mode: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_MODE] = mode }
+    }
+
+    suspend fun setActiveBranch(branchId: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_BRANCH_ID] = branchId }
+    }
+
+    suspend fun setActiveBusiness(businessId: String, branchId: String?) {
+        context.dataStore.edit { p ->
+            p[Keys.ACTIVE_BUSINESS_ID] = businessId
+            if (branchId != null) p[Keys.ACTIVE_BRANCH_ID] = branchId
+        }
+    }
+
+    suspend fun setLanguage(lang: AppLanguage) {
+        context.dataStore.edit { it[Keys.LANGUAGE] = lang.code }
+    }
+
+    suspend fun setDarkTheme(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DARK_THEME] = enabled }
+    }
+
+    suspend fun updateNotificationPrefs(lowStock: Boolean, expiry: Boolean, debtDue: Boolean) {
+        context.dataStore.edit { p ->
+            p[Keys.NOTIF_LOW_STOCK] = lowStock
+            p[Keys.NOTIF_EXPIRY] = expiry
+            p[Keys.NOTIF_DEBT] = debtDue
+        }
+    }
+
+    suspend fun updateSecurityPrefs(biometric: Boolean, pin: Boolean) {
+        context.dataStore.edit { p ->
+            p[Keys.BIOMETRIC] = biometric
+            p[Keys.PIN_ENABLED] = pin
+        }
+    }
+
+    suspend fun setBackendUrl(url: String) {
+        context.dataStore.edit { it[Keys.BACKEND_URL] = url }
+    }
+}

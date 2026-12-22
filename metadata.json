@@ -1,0 +1,6 @@
+{
+  "name": "PulDaftar 2.0",
+  "description": "Offline-first personal finance, business accounting, POS, inventory, debts, multi-branch, and reporting ecosystem for Uzbekistan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

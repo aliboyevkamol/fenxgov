@@ -1,0 +1,230 @@
+package com.example.core.database
+
+import androidx.room.*
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PulDaftarDao {
+    // Users & Auth
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertUser(user: UserEntity)
+
+    @Update
+    suspend fun updateUser(user: UserEntity)
+
+    @Query("SELECT * FROM users WHERE id = :id LIMIT 1")
+    suspend fun getUserById(id: String): UserEntity?
+
+    @Query("SELECT * FROM users WHERE id = :id LIMIT 1")
+    fun observeUserById(id: String): Flow<UserEntity?>
+
+    @Query("SELECT * FROM users WHERE phone = :contact OR lower(email) = lower(:contact) LIMIT 1")
+    suspend fun findUserByContact(contact: String): UserEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOtp(otp: OtpChallengeEntity)
+
+    @Query("SELECT * FROM otp_challenges WHERE target = :target AND purpose = :purpose ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getLatestOtp(target: String, purpose: String): OtpChallengeEntity?
+
+    @Update
+    suspend fun updateOtp(otp: OtpChallengeEntity)
+
+    // Businesses & Branches
+    @Query("SELECT * FROM businesses ORDER BY createdAt ASC")
+    fun observeBusinesses(): Flow<List<BusinessEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBusiness(business: BusinessEntity)
+
+    @Query("SELECT * FROM branches WHERE businessId = :businessId ORDER BY isMain DESC, name ASC")
+    fun observeBranches(businessId: String): Flow<List<BranchEntity>>
+
+    @Query("SELECT * FROM branches ORDER BY isMain DESC, name ASC")
+    fun observeAllBranches(): Flow<List<BranchEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBranch(branch: BranchEntity)
+
+    // Wallets
+    @Query("SELECT * FROM wallets WHERE scope = :scope ORDER BY createdAt ASC")
+    fun observeWalletsByScope(scope: String): Flow<List<WalletEntity>>
+
+    @Query("SELECT * FROM wallets ORDER BY scope ASC, createdAt ASC")
+    fun observeAllWallets(): Flow<List<WalletEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWallet(wallet: WalletEntity)
+
+    @Query("SELECT * FROM wallets WHERE scope = :scope LIMIT 1")
+    suspend fun getFirstWallet(scope: String): WalletEntity?
+
+    @Query("SELECT * FROM wallets WHERE id = :id LIMIT 1")
+    suspend fun getWalletById(id: String): WalletEntity?
+
+    // Transactions
+    @Query("SELECT * FROM financial_transactions WHERE scope = :scope AND status = 'COMPLETED' ORDER BY occurredAt DESC")
+    fun observeTransactionsByScope(scope: String): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM financial_transactions WHERE status = 'COMPLETED' ORDER BY occurredAt DESC")
+    fun observeAllTransactions(): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM financial_transactions WHERE id = :id LIMIT 1")
+    suspend fun getTransactionById(id: String): TransactionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTransaction(tx: TransactionEntity): Long
+
+    @Query("UPDATE financial_transactions SET status = 'VOIDED' WHERE id = :id")
+    suspend fun voidTransaction(id: String)
+
+    // Products
+    @Query("SELECT * FROM products WHERE active = 1 ORDER BY name ASC")
+    fun observeProducts(): Flow<List<ProductEntity>>
+
+    @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
+    suspend fun getProductById(id: String): ProductEntity?
+
+    @Query("SELECT * FROM products WHERE barcode = :barcode AND barcode != '' LIMIT 1")
+    suspend fun findProductByBarcode(barcode: String): ProductEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProduct(product: ProductEntity)
+
+    @Query("UPDATE products SET active = 0 WHERE id = :id")
+    suspend fun archiveProduct(id: String)
+
+    // Stock Batches & Movements
+    @Query("SELECT * FROM stock_batches ORDER BY CASE WHEN expiryDate IS NULL THEN 1 ELSE 0 END, expiryDate ASC, createdAt ASC")
+    fun observeAllBatches(): Flow<List<StockBatchEntity>>
+
+    @Query("SELECT * FROM stock_batches WHERE productId = :productId AND branchId = :branchId AND qtyRemaining > 0 ORDER BY CASE WHEN expiryDate IS NULL THEN 1 ELSE 0 END, expiryDate ASC, createdAt ASC")
+    suspend fun getAvailableBatchesFefo(productId: String, branchId: String): List<StockBatchEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBatch(batch: StockBatchEntity)
+
+    @Update
+    suspend fun updateBatch(batch: StockBatchEntity)
+
+    @Query("SELECT * FROM stock_movements ORDER BY createdAt DESC LIMIT 250")
+    fun observeStockMovements(): Flow<List<StockMovementEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertStockMovement(movement: StockMovementEntity): Long
+
+    // Sales
+    @Query("SELECT * FROM sales ORDER BY createdAt DESC")
+    fun observeSales(): Flow<List<SaleEntity>>
+
+    @Query("SELECT * FROM sales WHERE id = :id LIMIT 1")
+    suspend fun getSaleById(id: String): SaleEntity?
+
+    @Query("SELECT * FROM sale_items WHERE saleId = :saleId")
+    suspend fun getSaleItems(saleId: String): List<SaleItemEntity>
+
+    @Query("SELECT * FROM sale_items")
+    fun observeAllSaleItems(): Flow<List<SaleItemEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSale(sale: SaleEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSaleItems(items: List<SaleItemEntity>)
+
+    @Query("UPDATE sales SET status = 'REFUNDED' WHERE id = :saleId")
+    suspend fun markSaleRefunded(saleId: String)
+
+    // Purchases
+    @Query("SELECT * FROM purchases ORDER BY createdAt DESC")
+    fun observePurchases(): Flow<List<PurchaseEntity>>
+
+    @Query("SELECT * FROM purchase_items WHERE purchaseId = :purchaseId")
+    suspend fun getPurchaseItems(purchaseId: String): List<PurchaseItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPurchase(purchase: PurchaseEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseItems(items: List<PurchaseItemEntity>)
+
+    // Contacts
+    @Query("SELECT * FROM contacts ORDER BY name ASC")
+    fun observeContacts(): Flow<List<ContactEntity>>
+
+    @Query("SELECT * FROM contacts WHERE id = :id LIMIT 1")
+    suspend fun getContactById(id: String): ContactEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertContact(contact: ContactEntity)
+
+    // Debts & Repayments
+    @Query("SELECT * FROM debts ORDER BY createdAt DESC")
+    fun observeDebts(): Flow<List<DebtEntity>>
+
+    @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
+    suspend fun getDebtById(id: String): DebtEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDebt(debt: DebtEntity)
+
+    @Query("SELECT * FROM debt_repayments ORDER BY paidAt DESC")
+    fun observeAllRepayments(): Flow<List<DebtRepaymentEntity>>
+
+    @Query("SELECT * FROM debt_repayments WHERE debtId = :debtId ORDER BY paidAt DESC")
+    suspend fun getRepaymentsForDebt(debtId: String): List<DebtRepaymentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertRepayment(repayment: DebtRepaymentEntity): Long
+
+    // Roles & Employees
+    @Query("SELECT * FROM roles ORDER BY isSystem DESC, name ASC")
+    fun observeRoles(): Flow<List<RoleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRole(role: RoleEntity)
+
+    @Query("SELECT * FROM employees ORDER BY createdAt DESC")
+    fun observeEmployees(): Flow<List<EmployeeEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEmployee(employee: EmployeeEntity)
+
+    // Notifications, Audit, Sync
+    @Query("SELECT * FROM app_notifications ORDER BY createdAt DESC")
+    fun observeNotifications(): Flow<List<NotificationEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNotification(notification: NotificationEntity)
+
+    @Query("UPDATE app_notifications SET isRead = 1 WHERE id = :id")
+    suspend fun markNotificationRead(id: String)
+
+    @Query("UPDATE app_notifications SET isRead = 1")
+    suspend fun markAllNotificationsRead()
+
+    @Query("SELECT * FROM audit_logs ORDER BY createdAt DESC LIMIT 200")
+    fun observeAuditLogs(): Flow<List<AuditLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLog(log: AuditLogEntity)
+
+    @Query("SELECT * FROM sync_queue ORDER BY createdAt DESC")
+    fun observeSyncQueue(): Flow<List<SyncQueueEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun enqueueSync(item: SyncQueueEntity)
+
+    @Query("UPDATE sync_queue SET status = 'SYNCED' WHERE status = 'PENDING'")
+    suspend fun markAllPendingSynced()
+
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE status = 'PENDING'")
+    fun observePendingSyncCount(): Flow<Int>
+
+    @Query("DELETE FROM app_notifications WHERE type = 'LOW_STOCK' AND title = :title AND isRead = 0")
+    suspend fun clearDuplicateNotification(title: String)
+
+    // Clear all local cache tables if requested
+    @Query("SELECT COUNT(*) FROM users")
+    suspend fun countUsers(): Int
+}
