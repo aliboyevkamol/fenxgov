@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "972946340559",
+    "project_id": "puldaftar",
+    "storage_bucket": "puldaftar.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:972946340559:android:0f74bb3fd8612780e8d5ba",
+        "android_client_info": {
+          "package_name": "uz.puldaftar.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "972946340559-etuie6kap5nus4rhnjsodgd3r0nrrlnd.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "uz.puldaftar.app",
+            "certificate_hash": "bbec34689b2e9dc0c9c055d0aeef1ff592e0f102"
+          }
+        },
+        {
+          "client_id": "972946340559-epr1jvftood66pudj9i8lh3aijdjsi0v.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD9h4nP96nVmtzzEumZyJ2hizbPNutexr0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "972946340559-epr1jvftood66pudj9i8lh3aijdjsi0v.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

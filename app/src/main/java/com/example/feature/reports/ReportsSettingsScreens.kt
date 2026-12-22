@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,6 +33,7 @@ import com.example.core.common.DateFormatter
 import com.example.core.common.LocalAppStrings
 import com.example.core.common.MoneyFormatter
 import com.example.core.designsystem.*
+import com.example.core.security.AppLockManager
 import com.example.feature.personalfinance.DetailRow
 import com.example.navigation.Routes
 import com.example.ui.AppUiState
@@ -437,20 +439,148 @@ fun SecuritySettingsScreen(state: AppUiState, vm: MainViewModel, onBack: () -> U
                     )
                 }
             }
+            val lockContext = LocalContext.current
+            var showPinDialog by remember { mutableStateOf(false) }
+            var showDisablePinDialog by remember { mutableStateOf(false) }
+            var newPin by remember { mutableStateOf("") }
+            var confirmPin by remember { mutableStateOf("") }
+            var currentPinCheck by remember { mutableStateOf("") }
+            var pinDialogError by remember { mutableStateOf<String?>(null) }
+            val hasPin = state.prefs.pinEnabled && state.prefs.pinHash.isNotBlank()
+            val canBiometric = remember(lockContext) { AppLockManager.canUseBiometric(lockContext) }
+
             PulDaftarCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("PIN-kod himoyasi")
-                    Switch(checked = state.prefs.pinEnabled, onCheckedChange = { vm.setSecurityPrefs(state.prefs.biometricEnabled, it) })
+                    Text(strings.lockPinEnabled)
+                    Switch(
+                        checked = hasPin,
+                        onCheckedChange = { enable ->
+                            pinDialogError = null
+                            if (enable) {
+                                newPin = ""; confirmPin = ""
+                                showPinDialog = true
+                            } else {
+                                currentPinCheck = ""
+                                showDisablePinDialog = true
+                            }
+                        },
+                        modifier = Modifier.testTag("security_pin_switch")
+                    )
+                }
+                if (hasPin) {
+                    TextButton(
+                        onClick = { newPin = ""; confirmPin = ""; pinDialogError = null; showPinDialog = true },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("security_change_pin_btn")
+                    ) {
+                        Text(strings.lockChangePin)
+                    }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Biometrik kirish")
-                    Switch(checked = state.prefs.biometricEnabled, onCheckedChange = { vm.setSecurityPrefs(it, state.prefs.pinEnabled) })
+                    Text(strings.lockBiometricEnabled)
+                    Switch(
+                        checked = state.prefs.biometricEnabled && hasPin,
+                        onCheckedChange = { enable ->
+                            if (enable && !hasPin) {
+                                vm.showToast(strings.lockBiometricNeedsPin)
+                            } else if (enable && !canBiometric) {
+                                vm.showToast("Ushbu qurilmada biometrika mavjud emas")
+                            } else {
+                                vm.setBiometricEnabled(enable)
+                            }
+                        },
+                        modifier = Modifier.testTag("security_biometric_switch")
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Eslatma: ilovani PIN-kod va biometrik qulf bilan ochish funksiyasi hozircha tayyorlanmoqda va kirishni bloklamaydi.",
+                    strings.lockAutoLockNote,
                     style = MaterialTheme.typography.bodySmall,
-                    color = WarningAmber
+                    color = SecondaryText
+                )
+            }
+
+            if (showPinDialog) {
+                AlertDialog(
+                    onDismissRequest = { showPinDialog = false },
+                    title = { Text(if (hasPin) strings.lockChangePin else strings.lockSetPin) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PulDaftarTextField(
+                                value = newPin,
+                                onValueChange = { if (it.length <= AppLockManager.MAX_PIN_LENGTH && it.all(Char::isDigit)) { newPin = it; pinDialogError = null } },
+                                label = strings.lockEnterNewPin,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardType = KeyboardType.NumberPassword
+                            )
+                            PulDaftarTextField(
+                                value = confirmPin,
+                                onValueChange = { if (it.length <= AppLockManager.MAX_PIN_LENGTH && it.all(Char::isDigit)) { confirmPin = it; pinDialogError = null } },
+                                label = strings.lockConfirmPin,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardType = KeyboardType.NumberPassword
+                            )
+                            if (pinDialogError != null) {
+                                Text(pinDialogError!!, style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                when {
+                                    !AppLockManager.isValidPinFormat(newPin) -> pinDialogError = strings.lockPinTooShort
+                                    newPin != confirmPin -> pinDialogError = strings.lockPinMismatch
+                                    else -> {
+                                        if (vm.saveAppPin(newPin)) {
+                                            showPinDialog = false
+                                            vm.showToast(strings.lockPinEnabled)
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("security_save_pin_btn")
+                        ) { Text(strings.save) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showPinDialog = false }) { Text(strings.cancel) }
+                    }
+                )
+            }
+
+            if (showDisablePinDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDisablePinDialog = false },
+                    title = { Text(strings.lockRemovePin) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PulDaftarTextField(
+                                value = currentPinCheck,
+                                onValueChange = { if (it.length <= AppLockManager.MAX_PIN_LENGTH && it.all(Char::isDigit)) { currentPinCheck = it; pinDialogError = null } },
+                                label = strings.lockSubtitle,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardType = KeyboardType.NumberPassword
+                            )
+                            if (pinDialogError != null) {
+                                Text(pinDialogError!!, style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                if (vm.verifyAppPin(currentPinCheck)) {
+                                    vm.removeAppPin()
+                                    showDisablePinDialog = false
+                                } else {
+                                    pinDialogError = String.format(strings.lockWrongPin, (AppLockManager.MAX_ATTEMPTS_BEFORE_LOCK - (state.prefs.pinFailedAttempts + 1)).coerceAtLeast(0))
+                                }
+                            },
+                            modifier = Modifier.testTag("security_remove_pin_btn")
+                        ) { Text(strings.delete, color = ErrorRed) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDisablePinDialog = false }) { Text(strings.cancel) }
+                    }
                 )
             }
             PulDaftarCard {

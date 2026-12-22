@@ -40,7 +40,8 @@ func RequiredPermission(scope, entityType, operation string) (perm string, known
 	// Personal entities are isolated to the authenticated owner (checked via user_id/owner_id).
 	if sc == "PERSONAL" {
 		switch et {
-		case "PERSONAL_WALLET", "WALLET", "PERSONAL_TRANSACTION", "TRANSACTION":
+		case "PERSONAL_WALLET", "WALLET", "PERSONAL_TRANSACTION", "TRANSACTION",
+			"BUDGET", "SAVINGS_GOAL", "SAVINGS_CONTRIBUTION", "RECURRING_TRANSACTION", "CUSTOM_CATEGORY":
 			return "personal.own", true, true
 		default:
 			return "", false, true
@@ -233,6 +234,16 @@ func applyEntityTx(ctx context.Context, tx pgx.Tx, userID string, scope string, 
 		return applyBusiness(ctx, tx, *businessID, operation, version, m)
 	case "EMPLOYEE", "MEMBERSHIP":
 		return applyMembership(ctx, tx, *businessID, id, operation, version, m)
+	case "BUDGET":
+		return applyBudget(ctx, tx, userID, id, operation, version, m)
+	case "SAVINGS_GOAL":
+		return applySavingsGoal(ctx, tx, userID, id, operation, version, m)
+	case "SAVINGS_CONTRIBUTION":
+		return applySavingsContribution(ctx, tx, userID, id, m)
+	case "RECURRING_TRANSACTION":
+		return applyRecurringTransaction(ctx, tx, userID, scope, businessID, id, operation, version, m)
+	case "CUSTOM_CATEGORY":
+		return applyCustomCategory(ctx, tx, userID, scope, businessID, id, operation, version, m)
 	default:
 		return ErrUnsupportedEntity
 	}
@@ -1194,4 +1205,259 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+func applyBudget(ctx context.Context, tx pgx.Tx, userID, id, op string, version int64, m map[string]any) error {
+	if op == "DELETE" || op == "VOID" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE personal_budgets SET is_active = FALSE, version = $2, updated_at = NOW()
+			WHERE id = $1 AND owner_id = $3
+		`, id, version, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: budget not found or not owned", ErrInvalidPayload)
+		}
+		return nil
+	}
+	name := strings.TrimSpace(strField(m, "name"))
+	limitAmount := intField(m, "limitAmount", "limit_amount")
+	periodMonth := strings.TrimSpace(strField(m, "periodMonth", "period_month"))
+	if name == "" || limitAmount <= 0 || len(periodMonth) != 7 {
+		return fmt.Errorf("%w: budget requires name, positive limitAmount, and YYYY-MM periodMonth", ErrInvalidPayload)
+	}
+	var catName *string
+	if c := strings.TrimSpace(strField(m, "categoryName", "category_name")); c != "" {
+		catName = &c
+	}
+	currency := strings.ToUpper(strDefault(strField(m, "currency"), "UZS"))
+	isActive := boolFieldDefault(m, true, "isActive", "is_active")
+	if op == "UPDATE" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE personal_budgets
+			SET name = $2, category_name = $3, limit_amount = $4, period_month = $5, currency = $6, is_active = $7, version = $8, updated_at = NOW()
+			WHERE id = $1 AND owner_id = $9
+		`, id, name, catName, limitAmount, periodMonth, currency, isActive, version, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: budget not found or not owned", ErrInvalidPayload)
+		}
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO personal_budgets (id, owner_id, name, category_name, limit_amount, period_month, currency, is_active, version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (id) DO NOTHING
+	`, id, userID, name, catName, limitAmount, periodMonth, currency, isActive, version)
+	return err
+}
+
+func applySavingsGoal(ctx context.Context, tx pgx.Tx, userID, id, op string, version int64, m map[string]any) error {
+	if op == "DELETE" || op == "VOID" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE savings_goals SET status = 'ARCHIVED', version = $2, updated_at = NOW()
+			WHERE id = $1 AND owner_id = $3
+		`, id, version, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: savings goal not found or not owned", ErrInvalidPayload)
+		}
+		return nil
+	}
+	name := strings.TrimSpace(strField(m, "name"))
+	targetAmount := intField(m, "targetAmount", "target_amount")
+	if name == "" || targetAmount <= 0 {
+		return fmt.Errorf("%w: savings goal requires name and positive targetAmount", ErrInvalidPayload)
+	}
+	status := strings.ToUpper(strDefault(strField(m, "status"), "ACTIVE"))
+	switch status {
+	case "ACTIVE", "COMPLETED", "ARCHIVED":
+	default:
+		return fmt.Errorf("%w: invalid savings goal status %s", ErrInvalidPayload, status)
+	}
+	var targetDate *time.Time
+	if rawDate := strField(m, "targetDate", "target_date"); rawDate != "" {
+		td := timeField(m, "targetDate", "target_date")
+		targetDate = &td
+	}
+	currency := strings.ToUpper(strDefault(strField(m, "currency"), "UZS"))
+	notes := strField(m, "notes")
+	if op == "UPDATE" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE savings_goals
+			SET name = $2, target_amount = $3, target_date = $4, currency = $5, status = $6, notes = $7, version = $8, updated_at = NOW()
+			WHERE id = $1 AND owner_id = $9
+		`, id, name, targetAmount, targetDate, currency, status, notes, version, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: savings goal not found or not owned", ErrInvalidPayload)
+		}
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO savings_goals (id, owner_id, name, target_amount, target_date, currency, status, notes, version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (id) DO NOTHING
+	`, id, userID, name, targetAmount, targetDate, currency, status, notes, version)
+	return err
+}
+
+func applySavingsContribution(ctx context.Context, tx pgx.Tx, userID, id string, m map[string]any) error {
+	rawGoal := strField(m, "goalId", "goal_id")
+	rawWallet := strField(m, "walletId", "wallet_id")
+	amount := intField(m, "amount")
+	idem := strings.TrimSpace(strField(m, "idempotencyKey", "idempotency_key"))
+	if idem == "" {
+		idem = id
+	}
+	if rawGoal == "" || rawWallet == "" || amount <= 0 {
+		return fmt.Errorf("%w: savings contribution requires goalId, walletId, and positive amount", ErrInvalidPayload)
+	}
+	cType := strings.ToUpper(strDefault(strField(m, "contributionType", "type"), "DEPOSIT"))
+	if cType != "DEPOSIT" && cType != "WITHDRAW" {
+		return fmt.Errorf("%w: invalid contributionType %s", ErrInvalidPayload, cType)
+	}
+	goalID := resolveUUID(userID+":SAVINGS_GOAL", rawGoal)
+	walletID := resolveUUID(userID+":PERSONAL_WALLET", rawWallet)
+	var ownsGoal bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM savings_goals WHERE id = $1 AND owner_id = $2)`, goalID, userID).Scan(&ownsGoal); err != nil {
+		return err
+	}
+	if !ownsGoal {
+		return fmt.Errorf("%w: savings goal not found or not owned", ErrInvalidPayload)
+	}
+	if err := verifyWalletOwnership(ctx, tx, "PERSONAL", userID, nil, walletID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO savings_contributions (id, idempotency_key, goal_id, owner_id, wallet_id, contribution_type, amount, note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (idempotency_key) DO NOTHING
+	`, id, idem, goalID, userID, walletID, cType, amount, strField(m, "note"))
+	return err
+}
+
+func applyRecurringTransaction(ctx context.Context, tx pgx.Tx, userID, scope string, businessID *string, id, op string, version int64, m map[string]any) error {
+	if op == "DELETE" || op == "VOID" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE recurring_transactions SET is_active = FALSE, version = $2, updated_at = NOW()
+			WHERE id = $1 AND owner_id = $3
+		`, id, version, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: recurring transaction not found or not owned", ErrInvalidPayload)
+		}
+		return nil
+	}
+	rawWallet := strField(m, "walletId", "wallet_id")
+	amount := intField(m, "amount")
+	category := strings.TrimSpace(strField(m, "category"))
+	if rawWallet == "" || amount <= 0 || category == "" {
+		return fmt.Errorf("%w: recurring transaction requires walletId, category, and positive amount", ErrInvalidPayload)
+	}
+	txType := strings.ToUpper(strDefault(strField(m, "txType", "type"), "EXPENSE"))
+	if txType != "INCOME" && txType != "EXPENSE" {
+		return fmt.Errorf("%w: invalid recurring txType %s", ErrInvalidPayload, txType)
+	}
+	freq := strings.ToUpper(strDefault(strField(m, "frequency"), "MONTHLY"))
+	switch freq {
+	case "DAILY", "WEEKLY", "MONTHLY", "YEARLY", "CUSTOM":
+	default:
+		return fmt.Errorf("%w: invalid recurring frequency %s", ErrInvalidPayload, freq)
+	}
+	intervalDays := intFieldDefault(m, 30, "intervalDays", "interval_days")
+	if intervalDays <= 0 {
+		intervalDays = 30
+	}
+	walletID := resolveUUID(userID+":PERSONAL_WALLET", rawWallet)
+	if scope == "BUSINESS" && businessID != nil {
+		walletID = resolveUUID(*businessID+":WALLET", rawWallet)
+	}
+	if err := verifyWalletOwnership(ctx, tx, scope, userID, businessID, walletID); err != nil {
+		return err
+	}
+	nextRun := timeField(m, "nextRunAt", "next_run_at")
+	var lastKey *string
+	if lk := strings.TrimSpace(strField(m, "lastRunPeriodKey", "last_run_period_key")); lk != "" {
+		lastKey = &lk
+	}
+	isPaused := boolField(m, "isPaused", "is_paused")
+	isActive := boolFieldDefault(m, true, "isActive", "is_active")
+	if op == "UPDATE" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE recurring_transactions
+			SET wallet_id = $2, tx_type = $3, category = $4, amount = $5, description = $6,
+			    frequency = $7, interval_days = $8, next_run_at = $9, last_run_period_key = $10,
+			    is_paused = $11, is_active = $12, version = $13, updated_at = NOW()
+			WHERE id = $1 AND owner_id = $14
+		`, id, walletID, txType, category, amount, strField(m, "description"), freq, intervalDays, nextRun, lastKey, isPaused, isActive, version, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: recurring transaction not found or not owned", ErrInvalidPayload)
+		}
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO recurring_transactions (id, owner_id, scope, business_id, wallet_id, tx_type, category, amount, description, frequency, interval_days, next_run_at, last_run_period_key, is_paused, is_active, version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		ON CONFLICT (id) DO NOTHING
+	`, id, userID, scope, businessID, walletID, txType, category, amount, strField(m, "description"), freq, intervalDays, nextRun, lastKey, isPaused, isActive, version)
+	return err
+}
+
+func applyCustomCategory(ctx context.Context, tx pgx.Tx, userID, scope string, businessID *string, id, op string, version int64, m map[string]any) error {
+	if op == "DELETE" || op == "VOID" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE custom_categories SET is_active = FALSE, version = $2, updated_at = NOW()
+			WHERE id = $1 AND owner_id = $3
+		`, id, version, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: custom category not found or not owned", ErrInvalidPayload)
+		}
+		return nil
+	}
+	name := strings.TrimSpace(strField(m, "name"))
+	if name == "" {
+		return fmt.Errorf("%w: custom category name is required", ErrInvalidPayload)
+	}
+	catType := strings.ToUpper(strDefault(strField(m, "categoryType", "type"), "EXPENSE"))
+	if catType != "INCOME" && catType != "EXPENSE" {
+		return fmt.Errorf("%w: invalid categoryType %s", ErrInvalidPayload, catType)
+	}
+	iconKey := strDefault(strField(m, "iconKey", "icon_key"), "category")
+	isActive := boolFieldDefault(m, true, "isActive", "is_active")
+	if op == "UPDATE" {
+		tag, err := tx.Exec(ctx, `
+			UPDATE custom_categories
+			SET category_type = $2, name = $3, icon_key = $4, is_active = $5, version = $6, updated_at = NOW()
+			WHERE id = $1 AND owner_id = $7
+		`, id, catType, name, iconKey, isActive, version, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: custom category not found or not owned", ErrInvalidPayload)
+		}
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO custom_categories (id, owner_id, scope, business_id, category_type, name, icon_key, is_active, version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (id) DO NOTHING
+	`, id, userID, scope, businessID, catType, name, iconKey, isActive, version)
+	return err
 }

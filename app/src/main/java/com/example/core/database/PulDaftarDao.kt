@@ -250,8 +250,14 @@ interface PulDaftarDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBudget(budget: BudgetEntity)
 
+    @Query("SELECT * FROM personal_budgets WHERE id = :id LIMIT 1")
+    suspend fun getBudgetById(id: String): BudgetEntity?
+
     @Query("UPDATE personal_budgets SET isActive = 0 WHERE id = :id")
     suspend fun deactivateBudget(id: String)
+
+    @Query("SELECT * FROM savings_goals WHERE id = :id LIMIT 1")
+    suspend fun getSavingsGoalById(id: String): SavingsGoalEntity?
 
     @Query("SELECT * FROM savings_goals WHERE status != 'ARCHIVED' ORDER BY createdAt DESC")
     fun observeAllSavingsGoals(): Flow<List<SavingsGoalEntity>>
@@ -264,6 +270,9 @@ interface PulDaftarDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSavingsContribution(contribution: SavingsContributionEntity): Long
+
+    @Query("SELECT * FROM recurring_transactions WHERE id = :id LIMIT 1")
+    suspend fun getRecurringById(id: String): RecurringTransactionEntity?
 
     @Query("SELECT * FROM recurring_transactions WHERE isActive = 1 ORDER BY nextRunAt ASC")
     fun observeAllRecurring(): Flow<List<RecurringTransactionEntity>>

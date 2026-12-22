@@ -1,5 +1,6 @@
 package com.example.navigation
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -9,10 +10,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
+import com.example.core.security.AppLockManager
 import com.example.core.common.LocalAppLanguage
 import com.example.core.common.LocalAppStrings
 import com.example.core.common.stringsFor
@@ -65,6 +70,47 @@ fun PulDaftarApp(vm: MainViewModel) {
             val navController = rememberNavController()
             val navBackStack by navController.currentBackStackEntryAsState()
             val currentRoute = navBackStack?.destination?.route
+
+            val pinConfigured = state.prefs.pinEnabled && state.prefs.pinHash.isNotBlank() && state.prefs.pinSalt.isNotBlank()
+            var isAppLocked by remember { mutableStateOf(false) }
+            var coldLockChecked by remember { mutableStateOf(false) }
+            var backgroundedAt by remember { mutableLongStateOf(0L) }
+
+            LaunchedEffect(state.isReady, state.isAuthenticated, pinConfigured) {
+                if (!coldLockChecked && state.isReady) {
+                    coldLockChecked = true
+                    if (state.isAuthenticated && pinConfigured) {
+                        isAppLocked = true
+                    }
+                } else if (!state.isAuthenticated || !pinConfigured) {
+                    isAppLocked = false
+                }
+            }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            val latestAuthenticated by rememberUpdatedState(state.isAuthenticated)
+            val latestPinConfigured by rememberUpdatedState(pinConfigured)
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            backgroundedAt = System.currentTimeMillis()
+                        }
+                        Lifecycle.Event.ON_START -> {
+                            val elapsed = System.currentTimeMillis() - backgroundedAt
+                            if (latestAuthenticated && latestPinConfigured && backgroundedAt > 0L &&
+                                elapsed >= AppLockManager.BACKGROUND_LOCK_THRESHOLD_MILLIS
+                            ) {
+                                isAppLocked = true
+                            }
+                            backgroundedAt = 0L
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
 
             LaunchedEffect(state.currentUser?.id) {
                 if (state.isAuthenticated && state.recurringTransactions.isNotEmpty()) {
@@ -404,6 +450,17 @@ fun PulDaftarApp(vm: MainViewModel) {
                     composable(Routes.HELP_SUPPORT) { HelpSupportScreen(back) }
                     composable(Routes.ABOUT) { AboutScreen(back) }
                 }
+            }
+
+            if (state.isAuthenticated && pinConfigured && isAppLocked) {
+                BackHandler(enabled = true) { /* Block back button while app is locked */ }
+                AppLockScreen(
+                    biometricEnabled = state.prefs.biometricEnabled,
+                    failedAttempts = state.prefs.pinFailedAttempts,
+                    lockedUntilMillis = state.prefs.pinLockedUntil,
+                    onSubmitPin = { vm.verifyAppPin(it) },
+                    onUnlocked = { isAppLocked = false }
+                )
             }
         }
     }

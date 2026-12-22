@@ -246,4 +246,61 @@ object SyncPayloadBuilder {
         put("debtsEnabled", b.debtsEnabled)
         put("employeesEnabled", b.employeesEnabled)
     }.toString()
+
+    fun budget(b: BudgetEntity): String = JSONObject().apply {
+        put("id", b.id)
+        put("name", b.name)
+        b.categoryName?.let { put("categoryName", it) }
+        put("limitAmount", b.limitAmount)
+        put("periodMonth", b.periodMonth)
+        put("currency", b.currency)
+        put("isActive", b.isActive)
+    }.toString()
+
+    fun savingsGoal(g: SavingsGoalEntity): String = JSONObject().apply {
+        put("id", g.id)
+        put("name", g.name)
+        put("targetAmount", g.targetAmount)
+        g.targetDate?.let { put("targetDate", isoTimestamp(it)) }
+        put("currency", g.currency)
+        put("status", g.status)
+        put("notes", g.notes)
+    }.toString()
+
+    fun savingsContribution(c: SavingsContributionEntity): String = JSONObject().apply {
+        put("id", c.id)
+        put("idempotencyKey", c.idempotencyKey)
+        put("goalId", c.goalId)
+        put("walletId", c.walletId)
+        put("contributionType", c.type)
+        put("amount", c.amount)
+        put("note", c.note)
+    }.toString()
+
+    fun recurringTransaction(r: RecurringTransactionEntity): String = JSONObject().apply {
+        put("id", r.id)
+        put("scope", r.scope)
+        r.businessId?.let { put("businessId", it) }
+        put("walletId", r.walletId)
+        put("txType", r.type)
+        put("category", r.category)
+        put("amount", r.amount)
+        put("description", r.description)
+        put("frequency", r.frequency)
+        put("intervalDays", r.intervalDays)
+        put("nextRunAt", isoTimestamp(r.nextRunAt))
+        r.lastRunPeriodKey?.let { put("lastRunPeriodKey", it) }
+        put("isPaused", r.isPaused)
+        put("isActive", r.isActive)
+    }.toString()
+
+    fun customCategory(c: CustomCategoryEntity): String = JSONObject().apply {
+        put("id", c.id)
+        put("scope", c.scope)
+        c.businessId?.let { put("businessId", it) }
+        put("categoryType", c.type)
+        put("name", c.name)
+        put("iconKey", c.iconKey)
+        put("isActive", c.isActive)
+    }.toString()
 }

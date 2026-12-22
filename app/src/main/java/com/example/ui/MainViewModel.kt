@@ -723,6 +723,38 @@ class MainViewModel(
     fun setSecurityPrefs(biometric: Boolean, pin: Boolean) {
         viewModelScope.launch { prefs.updateSecurityPrefs(biometric, pin) }
     }
+    fun saveAppPin(pin: String): Boolean {
+        if (!com.example.core.security.AppLockManager.isValidPinFormat(pin)) return false
+        val (hash, salt) = com.example.core.security.AppLockManager.hashPin(pin)
+        viewModelScope.launch { prefs.saveAppPin(hash, salt) }
+        return true
+    }
+    fun removeAppPin() {
+        viewModelScope.launch { prefs.clearAppPin() }
+    }
+    fun setBiometricEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = uiState.value.prefs
+            prefs.updateSecurityPrefs(enabled, current.pinEnabled)
+        }
+    }
+    fun verifyAppPin(pin: String): Boolean {
+        val p = uiState.value.prefs
+        val now = System.currentTimeMillis()
+        if (com.example.core.security.AppLockManager.isLockedOut(p.pinLockedUntil, now)) {
+            return false
+        }
+        val ok = com.example.core.security.AppLockManager.verifyPin(pin, p.pinSalt, p.pinHash)
+        viewModelScope.launch {
+            if (ok) {
+                prefs.resetPinFailures()
+            } else {
+                val (attempts, lockedUntil) = com.example.core.security.AppLockManager.computeFailureState(p.pinFailedAttempts, now)
+                prefs.recordPinFailure(attempts, lockedUntil)
+            }
+        }
+        return ok
+    }
     fun setBackendUrl(url: String) {
         viewModelScope.launch { prefs.setBackendUrl(url); showToast("Server manzili saqlandi") }
     }

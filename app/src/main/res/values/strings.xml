@@ -12,6 +12,6 @@
     <string name="cd_share">Ulashish</string>
     <string name="cd_branch">Filial</string>
     <string name="cd_google_icon">Google</string>
-    <!-- Replace with the real OAuth 2.0 Web Client ID (client_type: 3) from Firebase Console / google-services.json. Never commit fake IDs. -->
-    <string name="google_web_client_id" translatable="false"></string>
+    <!-- Real OAuth 2.0 Web Client ID (client_type: 3) from uploaded google-services.json (project_id: puldaftar). -->
+    <string name="google_web_client_id" translatable="false">972946340559-epr1jvftood66pudj9i8lh3aijdjsi0v.apps.googleusercontent.com</string>
 </resources>

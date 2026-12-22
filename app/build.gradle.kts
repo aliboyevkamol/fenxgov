@@ -117,6 +117,8 @@ dependencies {
   implementation(libs.googleid)
   // WorkManager for reliable offline-first background sync
   implementation(libs.androidx.work.runtime.ktx)
+  // BiometricPrompt for real device fingerprint/face app lock
+  implementation(libs.androidx.biometric)
   // implementation(libs.firebase.auth)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)

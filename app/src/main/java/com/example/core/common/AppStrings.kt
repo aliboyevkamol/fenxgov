@@ -79,7 +79,23 @@ data class LocalizedStrings(
     val otpSmsUnconfigured: String,
     val otpNetworkError: String,
     val otpPasteHint: String,
-    val otpCodeSent: String
+    val otpCodeSent: String,
+    val lockTitle: String,
+    val lockSubtitle: String,
+    val lockUseBiometric: String,
+    val lockWrongPin: String,
+    val lockLockedOut: String,
+    val lockPinEnabled: String,
+    val lockBiometricEnabled: String,
+    val lockSetPin: String,
+    val lockChangePin: String,
+    val lockRemovePin: String,
+    val lockEnterNewPin: String,
+    val lockConfirmPin: String,
+    val lockPinMismatch: String,
+    val lockPinTooShort: String,
+    val lockAutoLockNote: String,
+    val lockBiometricNeedsPin: String
 )
 
 fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
@@ -154,7 +170,23 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         otpSmsUnconfigured = "Serverda DevSMS sozlanmagan (DEVSMS_API_TOKEN kerak).",
         otpNetworkError = "Tarmoq xatosi. Internetni tekshirib qayta urining.",
         otpPasteHint = "SMS dan nusxalangan 6 xonali kodni joylashtirishingiz mumkin",
-        otpCodeSent = "SMS kod yuborildi"
+        otpCodeSent = "SMS kod yuborildi",
+        lockTitle = "PulDaftar qulflangan",
+        lockSubtitle = "Davom etish uchun PIN-kodni kiriting",
+        lockUseBiometric = "Biometrika bilan ochish",
+        lockWrongPin = "PIN-kod noto‘g‘ri (%d urinish qoldi)",
+        lockLockedOut = "Juda ko‘p xato urinish. %ds kuting.",
+        lockPinEnabled = "PIN-kod himoyasi",
+        lockBiometricEnabled = "Biometrik kirish",
+        lockSetPin = "PIN-kod o‘rnatish",
+        lockChangePin = "PIN-kodni o‘zgartirish",
+        lockRemovePin = "PIN-kodni o‘chirish",
+        lockEnterNewPin = "Yangi PIN-kod (4–6 raqam)",
+        lockConfirmPin = "PIN-kodni tasdiqlang",
+        lockPinMismatch = "PIN-kodlar mos kelmadi",
+        lockPinTooShort = "Kamida 4 ta raqam kiriting",
+        lockAutoLockNote = "Ilova fonda 30 soniyadan ko‘p qolsa avtomatik qulflanadi (PBKDF2 shifrlangan).",
+        lockBiometricNeedsPin = "Avval zaxira PIN-kod o‘rnating."
     )
     AppLanguage.RU -> LocalizedStrings(
         appName = "PulDaftar",
@@ -227,7 +259,23 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         otpSmsUnconfigured = "DevSMS не настроен на сервере (нужен DEVSMS_API_TOKEN).",
         otpNetworkError = "Ошибка сети. Проверьте соединение.",
         otpPasteHint = "Можно вставить 6-значный код из SMS",
-        otpCodeSent = "SMS-код отправлен"
+        otpCodeSent = "SMS-код отправлен",
+        lockTitle = "PulDaftar заблокирован",
+        lockSubtitle = "Введите PIN-код для входа",
+        lockUseBiometric = "Открыть по биометрии",
+        lockWrongPin = "Неверный PIN-код (осталось попыток: %d)",
+        lockLockedOut = "Слишком много попыток. Подождите %dс.",
+        lockPinEnabled = "Защита PIN-кодом",
+        lockBiometricEnabled = "Биометрический вход",
+        lockSetPin = "Установить PIN-код",
+        lockChangePin = "Изменить PIN-код",
+        lockRemovePin = "Удалить PIN-код",
+        lockEnterNewPin = "Новый PIN-код (4–6 цифр)",
+        lockConfirmPin = "Подтвердите PIN-код",
+        lockPinMismatch = "PIN-коды не совпадают",
+        lockPinTooShort = "Введите минимум 4 цифры",
+        lockAutoLockNote = "Автоблокировка через 30 секунд в фоне (хеш PBKDF2).",
+        lockBiometricNeedsPin = "Сначала установите резервный PIN-код."
     )
     AppLanguage.EN -> LocalizedStrings(
         appName = "PulDaftar",
@@ -300,7 +348,23 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         otpSmsUnconfigured = "DevSMS is not configured on the server (DEVSMS_API_TOKEN required).",
         otpNetworkError = "Network error. Check your connection and retry.",
         otpPasteHint = "You can paste a 6-digit code copied from SMS",
-        otpCodeSent = "SMS code sent"
+        otpCodeSent = "SMS code sent",
+        lockTitle = "PulDaftar Locked",
+        lockSubtitle = "Enter your PIN to continue",
+        lockUseBiometric = "Unlock with biometrics",
+        lockWrongPin = "Wrong PIN (%d attempts left)",
+        lockLockedOut = "Too many attempts. Wait %ds.",
+        lockPinEnabled = "PIN Lock",
+        lockBiometricEnabled = "Biometric Unlock",
+        lockSetPin = "Set PIN",
+        lockChangePin = "Change PIN",
+        lockRemovePin = "Remove PIN",
+        lockEnterNewPin = "New PIN (4–6 digits)",
+        lockConfirmPin = "Confirm PIN",
+        lockPinMismatch = "PINs do not match",
+        lockPinTooShort = "Enter at least 4 digits",
+        lockAutoLockNote = "Auto-locks after 30 seconds in background (PBKDF2 protected).",
+        lockBiometricNeedsPin = "Set a backup PIN first."
     )
 }
 

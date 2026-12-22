@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -33,6 +34,10 @@ data class UserSessionPrefs(
     val notificationsDebtDue: Boolean = true,
     val biometricEnabled: Boolean = false,
     val pinEnabled: Boolean = false,
+    val pinHash: String = "",
+    val pinSalt: String = "",
+    val pinFailedAttempts: Int = 0,
+    val pinLockedUntil: Long = 0L,
     val backendBaseUrl: String = "https://api.puldaftar.uz/api/v1/"
 )
 
@@ -55,6 +60,10 @@ class SessionPreferences(private val context: Context) {
         val NOTIF_DEBT = booleanPreferencesKey("notif_debt")
         val BIOMETRIC = booleanPreferencesKey("biometric")
         val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
+        val PIN_HASH = stringPreferencesKey("pin_hash")
+        val PIN_SALT = stringPreferencesKey("pin_salt")
+        val PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
+        val PIN_LOCKED_UNTIL = longPreferencesKey("pin_locked_until")
         val BACKEND_URL = stringPreferencesKey("backend_url")
     }
 
@@ -81,6 +90,10 @@ class SessionPreferences(private val context: Context) {
             notificationsDebtDue = p[Keys.NOTIF_DEBT] ?: true,
             biometricEnabled = p[Keys.BIOMETRIC] ?: false,
             pinEnabled = p[Keys.PIN_ENABLED] ?: false,
+            pinHash = p[Keys.PIN_HASH] ?: "",
+            pinSalt = p[Keys.PIN_SALT] ?: "",
+            pinFailedAttempts = p[Keys.PIN_FAILED_ATTEMPTS] ?: 0,
+            pinLockedUntil = p[Keys.PIN_LOCKED_UNTIL] ?: 0L,
             backendBaseUrl = p[Keys.BACKEND_URL] ?: "https://api.puldaftar.uz/api/v1/"
         )
     }
@@ -184,6 +197,41 @@ class SessionPreferences(private val context: Context) {
         context.dataStore.edit { p ->
             p[Keys.BIOMETRIC] = biometric
             p[Keys.PIN_ENABLED] = pin
+        }
+    }
+
+    suspend fun saveAppPin(pinHash: String, pinSalt: String) {
+        context.dataStore.edit { p ->
+            p[Keys.PIN_HASH] = pinHash
+            p[Keys.PIN_SALT] = pinSalt
+            p[Keys.PIN_ENABLED] = true
+            p[Keys.PIN_FAILED_ATTEMPTS] = 0
+            p[Keys.PIN_LOCKED_UNTIL] = 0L
+        }
+    }
+
+    suspend fun clearAppPin() {
+        context.dataStore.edit { p ->
+            p.remove(Keys.PIN_HASH)
+            p.remove(Keys.PIN_SALT)
+            p[Keys.PIN_ENABLED] = false
+            p[Keys.BIOMETRIC] = false
+            p[Keys.PIN_FAILED_ATTEMPTS] = 0
+            p[Keys.PIN_LOCKED_UNTIL] = 0L
+        }
+    }
+
+    suspend fun recordPinFailure(attempts: Int, lockedUntil: Long) {
+        context.dataStore.edit { p ->
+            p[Keys.PIN_FAILED_ATTEMPTS] = attempts
+            p[Keys.PIN_LOCKED_UNTIL] = lockedUntil
+        }
+    }
+
+    suspend fun resetPinFailures() {
+        context.dataStore.edit { p ->
+            p[Keys.PIN_FAILED_ATTEMPTS] = 0
+            p[Keys.PIN_LOCKED_UNTIL] = 0L
         }
     }
 

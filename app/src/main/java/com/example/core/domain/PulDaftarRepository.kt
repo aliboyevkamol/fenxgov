@@ -805,22 +805,38 @@ class PulDaftarRepository(
     suspend fun saveBudget(ownerId: String, name: String, categoryName: String?, limitAmount: Long, periodMonth: String): RepoResult<Unit> {
         if (name.isBlank()) return RepoResult.Err("Byudjet nomini kiriting")
         if (limitAmount <= 0L) return RepoResult.Err("Limit 0 dan katta bo‘lsin")
-        dao.upsertBudget(BudgetEntity(newId("bdg"), ownerId, name.trim(), categoryName?.ifBlank { null }, limitAmount, periodMonth))
+        val budget = BudgetEntity(newId("bdg"), ownerId, name.trim(), categoryName?.ifBlank { null }, limitAmount, periodMonth)
+        db.withTransaction {
+            dao.upsertBudget(budget)
+            enqueueSync("BUDGET", budget.id, "CREATE", "PERSONAL", null, SyncPayloadBuilder.budget(budget), ownerUserId = ownerId)
+        }
         return RepoResult.Ok(Unit)
     }
 
-    suspend fun deleteBudget(id: String) = dao.deactivateBudget(id)
+    suspend fun deleteBudget(id: String) {
+        db.withTransaction {
+            val existing = dao.getBudgetById(id)
+            dao.deactivateBudget(id)
+            if (existing != null) {
+                enqueueSync("BUDGET", id, "DELETE", "PERSONAL", null, SyncPayloadBuilder.budget(existing.copy(isActive = false)), entityVersion = 2L, ownerUserId = existing.ownerId)
+            }
+        }
+    }
 
     suspend fun createSavingsGoal(ownerId: String, name: String, targetAmount: Long, targetDate: Long?, notes: String): RepoResult<Unit> {
         if (name.isBlank()) return RepoResult.Err("Maqsad nomini kiriting")
         if (targetAmount <= 0L) return RepoResult.Err("Maqsad summasi 0 dan katta bo‘lsin")
-        dao.upsertSavingsGoal(SavingsGoalEntity(newId("svg"), ownerId, name.trim(), targetAmount, targetDate, "UZS", "ACTIVE", notes.trim()))
+        val goal = SavingsGoalEntity(newId("svg"), ownerId, name.trim(), targetAmount, targetDate, "UZS", "ACTIVE", notes.trim())
+        db.withTransaction {
+            dao.upsertSavingsGoal(goal)
+            enqueueSync("SAVINGS_GOAL", goal.id, "CREATE", "PERSONAL", null, SyncPayloadBuilder.savingsGoal(goal), ownerUserId = ownerId)
+        }
         return RepoResult.Ok(Unit)
     }
 
     /**
      * Consistent savings accounting: depositing moves money out of wallet into goal via linked ledger entry
-     * (type = TRANSFER with refType = SAVINGS) so total net worth is preserved without inflating income/expense.
+     * (with refType = SAVINGS) so every contribution syncs atomically with its wallet transaction.
      */
     suspend fun contributeToSavings(
         ownerId: String,
@@ -833,25 +849,34 @@ class PulDaftarRepository(
     ): RepoResult<Unit> {
         if (amount <= 0L) return RepoResult.Err("Summa 0 dan katta bo‘lsin")
         val idem = SecurityUtils.generateIdempotencyKey()
+        val contribution = SavingsContributionEntity(
+            newId("svc"),
+            idem,
+            ownerId,
+            goal.id,
+            walletId,
+            if (isDeposit) "DEPOSIT" else "WITHDRAW",
+            amount,
+            note.trim()
+        )
+        val tx = TransactionEntity(
+            id = newId("tx"),
+            idempotencyKey = "${idem}_tx",
+            scope = "PERSONAL",
+            walletId = walletId,
+            category = if (isDeposit) "Jamg‘arma: ${goal.name}" else "Jamg‘armadan yechish: ${goal.name}",
+            type = if (isDeposit) "EXPENSE" else "INCOME",
+            amount = amount,
+            description = note.ifBlank { if (isDeposit) "Maqsadga o‘tkazma" else "Maqsaddan qaytarish" },
+            refType = "SAVINGS",
+            refId = goal.id,
+            createdBy = ownerId
+        )
         db.withTransaction {
-            dao.insertSavingsContribution(
-                SavingsContributionEntity(newId("svc"), idem, ownerId, goal.id, walletId, if (isDeposit) "DEPOSIT" else "WITHDRAW", amount, note.trim())
-            )
-            dao.insertTransaction(
-                TransactionEntity(
-                    id = newId("tx"),
-                    idempotencyKey = "${idem}_tx",
-                    scope = "PERSONAL",
-                    walletId = walletId,
-                    category = if (isDeposit) "Jamg‘arma: ${goal.name}" else "Jamg‘armadan yechish: ${goal.name}",
-                    type = if (isDeposit) "EXPENSE" else "INCOME",
-                    amount = amount,
-                    description = note.ifBlank { if (isDeposit) "Maqsadga o‘tkazma" else "Maqsaddan qaytarish" },
-                    refType = "SAVINGS",
-                    refId = goal.id,
-                    createdBy = ownerId
-                )
-            )
+            dao.insertSavingsContribution(contribution)
+            dao.insertTransaction(tx)
+            enqueueSync("SAVINGS_CONTRIBUTION", contribution.id, "CREATE", "PERSONAL", null, SyncPayloadBuilder.savingsContribution(contribution), ownerUserId = ownerId)
+            enqueueSync("TRANSACTION", tx.id, "CREATE", "PERSONAL", null, SyncPayloadBuilder.transaction(tx), ownerUserId = ownerId)
             logAudit(null, ownerId, ownerName, if (isDeposit) "SAVINGS_DEPOSIT" else "SAVINGS_WITHDRAW", "SAVINGS", goal.id, "${goal.name}: $amount UZS")
         }
         return RepoResult.Ok(Unit)
@@ -869,28 +894,47 @@ class PulDaftarRepository(
         intervalDays: Int = 30
     ): RepoResult<Unit> {
         if (amount <= 0L) return RepoResult.Err("Summa 0 dan katta bo‘lsin")
-        dao.upsertRecurring(
-            RecurringTransactionEntity(
-                id = newId("rec"),
-                ownerId = ownerId,
-                scope = "PERSONAL",
-                businessId = null,
-                walletId = walletId,
-                type = type,
-                category = category,
-                amount = amount,
-                description = description.trim(),
-                frequency = frequency,
-                intervalDays = intervalDays.coerceAtLeast(1),
-                nextRunAt = startAt
-            )
+        val rule = RecurringTransactionEntity(
+            id = newId("rec"),
+            ownerId = ownerId,
+            scope = "PERSONAL",
+            businessId = null,
+            walletId = walletId,
+            type = type,
+            category = category,
+            amount = amount,
+            description = description.trim(),
+            frequency = frequency,
+            intervalDays = intervalDays.coerceAtLeast(1),
+            nextRunAt = startAt
         )
+        db.withTransaction {
+            dao.upsertRecurring(rule)
+            enqueueSync("RECURRING_TRANSACTION", rule.id, "CREATE", "PERSONAL", null, SyncPayloadBuilder.recurringTransaction(rule), ownerUserId = ownerId)
+        }
         return RepoResult.Ok(Unit)
     }
 
-    suspend fun toggleRecurringPaused(id: String, paused: Boolean) = dao.setRecurringPaused(id, paused)
+    suspend fun toggleRecurringPaused(id: String, paused: Boolean) {
+        db.withTransaction {
+            val existing = dao.getRecurringById(id)
+            dao.setRecurringPaused(id, paused)
+            if (existing != null) {
+                val updated = existing.copy(isPaused = paused)
+                enqueueSync("RECURRING_TRANSACTION", id, "UPDATE", updated.scope, updated.businessId, SyncPayloadBuilder.recurringTransaction(updated), entityVersion = 2L, ownerUserId = existing.ownerId)
+            }
+        }
+    }
 
-    suspend fun deleteRecurring(id: String) = dao.deactivateRecurring(id)
+    suspend fun deleteRecurring(id: String) {
+        db.withTransaction {
+            val existing = dao.getRecurringById(id)
+            dao.deactivateRecurring(id)
+            if (existing != null) {
+                enqueueSync("RECURRING_TRANSACTION", id, "DELETE", existing.scope, existing.businessId, SyncPayloadBuilder.recurringTransaction(existing.copy(isActive = false)), entityVersion = 2L, ownerUserId = existing.ownerId)
+            }
+        }
+    }
 
     /** Processes due recurring rules idempotently (safe offline & across retries; skips paused rules). */
     suspend fun processDueRecurringTransactions(rules: List<RecurringTransactionEntity>, nowMillis: Long = System.currentTimeMillis()): Int {
@@ -901,30 +945,32 @@ class PulDaftarRepository(
             if (rule.lastRunPeriodKey == periodKey) continue
             val idemKey = FinancialRules.recurringIdempotencyKey(rule.id, periodKey)
             db.withTransaction {
-                val inserted = dao.insertTransaction(
-                    TransactionEntity(
-                        id = newId("tx"),
-                        idempotencyKey = idemKey,
-                        scope = rule.scope,
-                        businessId = rule.businessId,
-                        walletId = rule.walletId,
-                        category = rule.category,
-                        type = rule.type,
-                        amount = rule.amount,
-                        description = "[Takroriy] ${rule.description}".trim(),
-                        refType = "RECURRING",
-                        refId = rule.id,
-                        createdBy = rule.ownerId,
-                        occurredAt = rule.nextRunAt
-                    )
+                val tx = TransactionEntity(
+                    id = newId("tx"),
+                    idempotencyKey = idemKey,
+                    scope = rule.scope,
+                    businessId = rule.businessId,
+                    walletId = rule.walletId,
+                    category = rule.category,
+                    type = rule.type,
+                    amount = rule.amount,
+                    description = "[Takroriy] ${rule.description}".trim(),
+                    refType = "RECURRING",
+                    refId = rule.id,
+                    createdBy = rule.ownerId,
+                    occurredAt = rule.nextRunAt
                 )
-                if (inserted != -1L) executed++
-                dao.upsertRecurring(
-                    rule.copy(
-                        lastRunPeriodKey = periodKey,
-                        nextRunAt = FinancialRules.advanceNextRun(rule.frequency, rule.nextRunAt, rule.intervalDays)
-                    )
+                val inserted = dao.insertTransaction(tx)
+                if (inserted != -1L) {
+                    executed++
+                    enqueueSync("TRANSACTION", tx.id, "CREATE", tx.scope, tx.businessId, SyncPayloadBuilder.transaction(tx), ownerUserId = rule.ownerId)
+                }
+                val updatedRule = rule.copy(
+                    lastRunPeriodKey = periodKey,
+                    nextRunAt = FinancialRules.advanceNextRun(rule.frequency, rule.nextRunAt, rule.intervalDays)
                 )
+                dao.upsertRecurring(updatedRule)
+                enqueueSync("RECURRING_TRANSACTION", updatedRule.id, "UPDATE", updatedRule.scope, updatedRule.businessId, SyncPayloadBuilder.recurringTransaction(updatedRule), entityVersion = 2L, ownerUserId = rule.ownerId)
             }
         }
         return executed
@@ -932,7 +978,11 @@ class PulDaftarRepository(
 
     suspend fun addCustomCategory(ownerId: String, scope: String, businessId: String?, type: String, name: String): RepoResult<Unit> {
         if (name.isBlank()) return RepoResult.Err("Kategoriya nomini kiriting")
-        dao.upsertCustomCategory(CustomCategoryEntity(newId("cat"), ownerId, scope, businessId, type, name.trim()))
+        val cat = CustomCategoryEntity(newId("cat"), ownerId, scope, businessId, type, name.trim())
+        db.withTransaction {
+            dao.upsertCustomCategory(cat)
+            enqueueSync("CUSTOM_CATEGORY", cat.id, "CREATE", scope, businessId, SyncPayloadBuilder.customCategory(cat), ownerUserId = ownerId)
+        }
         return RepoResult.Ok(Unit)
     }
 

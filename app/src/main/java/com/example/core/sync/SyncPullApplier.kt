@@ -537,6 +537,128 @@ object SyncPullApplier {
                 true
             }
 
+            "BUDGET" -> {
+                if (operation == "DELETE" || operation == "VOID") {
+                    dao.deactivateBudget(id)
+                    return true
+                }
+                val name = j.optString("name", "").trim()
+                val limitAmount = j.optLong("limitAmount", -1L)
+                val periodMonth = j.optString("periodMonth", "").trim()
+                if (name.isBlank() || limitAmount <= 0L || periodMonth.length != 7) return false
+                dao.upsertBudget(
+                    BudgetEntity(
+                        id = id,
+                        ownerId = currentUserId,
+                        name = name,
+                        categoryName = j.optStringOrNull("categoryName"),
+                        limitAmount = limitAmount,
+                        periodMonth = periodMonth,
+                        currency = j.optString("currency", "UZS"),
+                        isActive = j.optBoolean("isActive", true),
+                        createdAt = parseTimestamp(change.processedAt)
+                    )
+                )
+                true
+            }
+
+            "SAVINGS_GOAL" -> {
+                val name = j.optString("name", "").trim()
+                val targetAmount = j.optLong("targetAmount", -1L)
+                if (name.isBlank() || targetAmount <= 0L) return false
+                dao.upsertSavingsGoal(
+                    SavingsGoalEntity(
+                        id = id,
+                        ownerId = currentUserId,
+                        name = name,
+                        targetAmount = targetAmount,
+                        targetDate = j.optStringOrNull("targetDate")?.let(::parseTimestamp),
+                        currency = j.optString("currency", "UZS"),
+                        status = if (operation == "DELETE" || operation == "VOID") "ARCHIVED" else j.optString("status", "ACTIVE"),
+                        notes = j.optString("notes", ""),
+                        createdAt = parseTimestamp(change.processedAt)
+                    )
+                )
+                true
+            }
+
+            "SAVINGS_CONTRIBUTION" -> {
+                val goalId = j.optStringOrNull("goalId") ?: return false
+                val walletId = j.optStringOrNull("walletId") ?: return false
+                val amount = j.optLong("amount", -1L)
+                if (amount <= 0L) return false
+                val cType = j.optString("contributionType", "DEPOSIT").uppercase(Locale.US)
+                if (cType != "DEPOSIT" && cType != "WITHDRAW") return false
+                dao.insertSavingsContribution(
+                    SavingsContributionEntity(
+                        id = id,
+                        idempotencyKey = j.optString("idempotencyKey", change.idempotencyKey),
+                        ownerId = currentUserId,
+                        goalId = goalId,
+                        walletId = walletId,
+                        type = cType,
+                        amount = amount,
+                        note = j.optString("note", ""),
+                        createdAt = parseTimestamp(change.processedAt)
+                    )
+                )
+                true
+            }
+
+            "RECURRING_TRANSACTION" -> {
+                if (operation == "DELETE" || operation == "VOID") {
+                    dao.deactivateRecurring(id)
+                    return true
+                }
+                val walletId = j.optStringOrNull("walletId") ?: return false
+                val amount = j.optLong("amount", -1L)
+                if (amount <= 0L) return false
+                dao.upsertRecurring(
+                    RecurringTransactionEntity(
+                        id = id,
+                        ownerId = currentUserId,
+                        scope = j.optString("scope", scope),
+                        businessId = bizId,
+                        walletId = walletId,
+                        type = j.optString("txType", "EXPENSE"),
+                        category = j.optString("category", "Boshqa"),
+                        amount = amount,
+                        description = j.optString("description", ""),
+                        frequency = j.optString("frequency", "MONTHLY"),
+                        intervalDays = j.optInt("intervalDays", 30).coerceAtLeast(1),
+                        nextRunAt = parseTimestamp(j.optString("nextRunAt", change.processedAt)),
+                        lastRunPeriodKey = j.optStringOrNull("lastRunPeriodKey"),
+                        isPaused = j.optBoolean("isPaused", false),
+                        isActive = j.optBoolean("isActive", true),
+                        createdAt = parseTimestamp(change.processedAt)
+                    )
+                )
+                true
+            }
+
+            "CUSTOM_CATEGORY" -> {
+                if (operation == "DELETE" || operation == "VOID") {
+                    dao.deactivateCustomCategory(id)
+                    return true
+                }
+                val name = j.optString("name", "").trim()
+                if (name.isBlank()) return false
+                dao.upsertCustomCategory(
+                    CustomCategoryEntity(
+                        id = id,
+                        ownerId = currentUserId,
+                        scope = j.optString("scope", scope),
+                        businessId = bizId,
+                        type = j.optString("categoryType", "EXPENSE"),
+                        name = name,
+                        iconKey = j.optString("iconKey", "category"),
+                        isActive = j.optBoolean("isActive", true),
+                        createdAt = parseTimestamp(change.processedAt)
+                    )
+                )
+                true
+            }
+
             else -> false
         }
     }
