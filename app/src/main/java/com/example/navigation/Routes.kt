@@ -138,6 +138,13 @@ object Routes {
 
     const val BIZ_MORE = "biz/more"
     const val PERSONAL_TRANSACTIONS = "personal/transactions"
+    const val PERSONAL_BUDGETS = "personal/budgets"
+    const val PERSONAL_SAVINGS = "personal/savings"
+    const val PERSONAL_RECURRING = "personal/recurring"
+    const val PERSONAL_CATEGORIES = "personal/categories"
+    const val BIZ_CREATE = "biz/create"
+    const val BIZ_SWITCHER = "biz/switcher"
+    const val SERVICES_LIST = "biz/services"
 
     fun opDetails(id: String) = "personal/op_details/$id"
     fun opsDetails(id: String) = "ops/details/$id"

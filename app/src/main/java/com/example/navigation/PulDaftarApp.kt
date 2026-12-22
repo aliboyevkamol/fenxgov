@@ -66,10 +66,16 @@ fun PulDaftarApp(vm: MainViewModel) {
             val navBackStack by navController.currentBackStackEntryAsState()
             val currentRoute = navBackStack?.destination?.route
 
-            val startDest = remember(state.isAuthenticated, state.prefs.activeMode) {
+            LaunchedEffect(state.currentUser?.id) {
+                if (state.isAuthenticated && state.recurringTransactions.isNotEmpty()) {
+                    vm.runDueRecurringNow()
+                }
+            }
+
+            val startDest = remember(state.isAuthenticated, state.prefs.activeMode, state.hasBusiness) {
                 if (!state.isAuthenticated) Routes.WELCOME
-                else if (state.prefs.activeMode == "PERSONAL") Routes.PERSONAL_HOME
-                else Routes.BIZ_DASHBOARD
+                else if (state.prefs.activeMode == "BUSINESS" && state.hasBusiness) Routes.BIZ_DASHBOARD
+                else Routes.PERSONAL_HOME
             }
 
             val personalTabs = listOf(
@@ -79,14 +85,24 @@ fun PulDaftarApp(vm: MainViewModel) {
                 NavTab(Routes.PERSONAL_WALLETS, localized.navWallets, Icons.Outlined.AccountBalanceWallet, Icons.Filled.AccountBalanceWallet),
                 NavTab(Routes.PROFILE, localized.navProfile, Icons.Outlined.Person, Icons.Filled.Person)
             )
-            val businessTabs = listOf(
-                NavTab(Routes.BIZ_DASHBOARD, localized.navDashboard, Icons.Outlined.Dashboard, Icons.Filled.Dashboard),
-                NavTab(Routes.POS_MAIN, localized.navPos, Icons.Outlined.PointOfSale, Icons.Filled.PointOfSale),
-                NavTab(Routes.INV_DASHBOARD, localized.navInventory, Icons.Outlined.Inventory2, Icons.Filled.Inventory2),
-                NavTab(Routes.OPS_DASHBOARD, localized.navOperations, Icons.Outlined.SwapVert, Icons.Filled.SwapVert),
-                NavTab(Routes.BIZ_MORE, localized.navMore, Icons.Outlined.GridView, Icons.Filled.GridView)
-            )
-            val activeTabs = if (state.prefs.activeMode == "PERSONAL") personalTabs else businessTabs
+            val biz = state.activeBusiness
+            val businessTabs = buildList {
+                add(NavTab(Routes.BIZ_DASHBOARD, localized.navDashboard, Icons.Outlined.Dashboard, Icons.Filled.Dashboard))
+                if (biz?.posEnabled != false) {
+                    add(NavTab(Routes.POS_MAIN, localized.navPos, Icons.Outlined.PointOfSale, Icons.Filled.PointOfSale))
+                } else if (biz.servicesEnabled) {
+                    add(NavTab(Routes.SERVICES_LIST, "Xizmatlar", Icons.Outlined.DesignServices, Icons.Filled.DesignServices))
+                }
+                if (biz?.inventoryEnabled != false) {
+                    add(NavTab(Routes.INV_DASHBOARD, localized.navInventory, Icons.Outlined.Inventory2, Icons.Filled.Inventory2))
+                }
+                add(NavTab(Routes.OPS_DASHBOARD, localized.navOperations, Icons.Outlined.SwapVert, Icons.Filled.SwapVert))
+                if (size < 5) {
+                    add(NavTab(Routes.REPORTS_DASHBOARD, localized.navReports, Icons.Outlined.Assessment, Icons.Filled.Assessment))
+                }
+                add(NavTab(Routes.BIZ_MORE, localized.navMore, Icons.Outlined.GridView, Icons.Filled.GridView))
+            }.take(5)
+            val activeTabs = if (state.prefs.activeMode == "BUSINESS" && state.hasBusiness) businessTabs else personalTabs
             val showBottomBar = state.isAuthenticated && currentRoute in activeTabs.map { it.route }
 
             val go: (String) -> Unit = { route ->
@@ -147,13 +163,13 @@ fun PulDaftarApp(vm: MainViewModel) {
                     // SECTION 01 — Auth (9)
                     composable(Routes.WELCOME) { WelcomeScreen(onNavigate = go) }
                     composable(Routes.SIGNUP_PHONE) {
-                        SignUpPhoneScreen(vm, back, { goRoot(Routes.BIZ_DASHBOARD) }, { go(Routes.SIGNUP_EMAIL) })
+                        SignUpPhoneScreen(vm, back, { goRoot(Routes.PERSONAL_HOME) }, { go(Routes.SIGNUP_EMAIL) })
                     }
                     composable(Routes.SIGNUP_EMAIL) {
-                        SignUpEmailScreen(vm, back, { goRoot(Routes.BIZ_DASHBOARD) }, { go(Routes.SIGNUP_PHONE) })
+                        SignUpEmailScreen(vm, back, { goRoot(Routes.PERSONAL_HOME) }, { go(Routes.SIGNUP_PHONE) })
                     }
                     composable(Routes.LOGIN) {
-                        LoginScreen(vm, back, { goRoot(Routes.BIZ_DASHBOARD) }, { go(Routes.FORGOT_METHOD) }, { go(Routes.SIGNUP_PHONE) })
+                        LoginScreen(vm, back, { goRoot(Routes.PERSONAL_HOME) }, { go(Routes.FORGOT_METHOD) }, { go(Routes.SIGNUP_PHONE) })
                     }
                     composable(Routes.FORGOT_METHOD) {
                         ForgotPasswordMethodScreen(back) { go(Routes.FORGOT_CONTACT) }
@@ -190,9 +206,32 @@ fun PulDaftarApp(vm: MainViewModel) {
                     composable(Routes.PERSONAL_ANALYTICS) { PersonalAnalyticsScreen(state, back) }
                     composable(Routes.FILTERS) { FiltersScreen(filter, state, vm, back) }
                     composable(Routes.PERSONAL_WALLETS) { PersonalWalletsScreen(state, vm) }
+                    composable(Routes.PERSONAL_BUDGETS) { PersonalBudgetsScreen(state, vm, back) }
+                    composable(Routes.PERSONAL_SAVINGS) { PersonalSavingsScreen(state, vm, back) }
+                    composable(Routes.PERSONAL_RECURRING) { PersonalRecurringScreen(state, vm, back) }
+                    composable(Routes.PERSONAL_CATEGORIES) { PersonalCategoriesScreen(state, vm, back) }
 
-                    // SECTION 03 — Business Dashboard (8 + More)
-                    composable(Routes.BIZ_DASHBOARD) { BusinessDashboardScreen(state, vm, go) }
+                    // SECTION 03 — Business Dashboard & Modes
+                    composable(Routes.BIZ_DASHBOARD) {
+                        if (state.hasBusiness) BusinessDashboardScreen(state, vm, go)
+                        else CreateBusinessScreen(vm, back) { goRoot(Routes.BIZ_DASHBOARD) }
+                    }
+                    composable(Routes.BIZ_CREATE) {
+                        CreateBusinessScreen(vm, back) { goRoot(Routes.BIZ_DASHBOARD) }
+                    }
+                    composable(Routes.BIZ_SWITCHER) {
+                        BusinessSwitcherScreen(
+                            state = state,
+                            vm = vm,
+                            onBack = back,
+                            onOpenPersonal = { goRoot(Routes.PERSONAL_HOME) },
+                            onOpenBusiness = { goRoot(Routes.BIZ_DASHBOARD) },
+                            onCreateBusiness = { go(Routes.BIZ_CREATE) }
+                        )
+                    }
+                    composable(Routes.SERVICES_LIST) {
+                        ServicesCatalogScreen(state, vm, back)
+                    }
                     composable(Routes.BIZ_ANALYTICS) { BusinessAnalyticsScreen(state, back) }
                     composable(Routes.BIZ_SALES_DYNAMICS) { SalesDynamicsScreen(state, back) }
                     composable(Routes.BIZ_ACTIVITY) { BusinessActivityScreen(state, back) }
@@ -317,8 +356,8 @@ fun PulDaftarApp(vm: MainViewModel) {
                     }
                     composable(Routes.BRANCH_SWITCHER) { BranchSwitcherScreen(state, vm, back) }
                     composable(Routes.BIZ_PROFILE) { BusinessProfileScreen(state, vm, back) }
-                    composable(Routes.BIZ_SETTINGS) { BusinessSettingsScreen("Biznes sozlamalari", state, back) }
-                    composable(Routes.BRANCH_SETTINGS) { BusinessSettingsScreen("Filial sozlamalari va kirish", state, back) }
+                    composable(Routes.BIZ_SETTINGS) { BusinessSettingsScreen("Biznes sozlamalari", state, vm, back) }
+                    composable(Routes.BRANCH_SETTINGS) { BusinessSettingsScreen("Filial sozlamalari va kirish", state, vm, back) }
 
                     // SECTION 11 — Reports & Analytics (9)
                     composable(Routes.REPORTS_DASHBOARD) {

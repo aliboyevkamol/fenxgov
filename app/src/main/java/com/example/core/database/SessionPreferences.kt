@@ -18,7 +18,7 @@ data class UserSessionPrefs(
     val sessionToken: String? = null,
     val activeBusinessId: String? = null,
     val activeBranchId: String? = null,
-    val activeMode: String = "BUSINESS", // PERSONAL / BUSINESS
+    val activeMode: String = "PERSONAL", // PERSONAL / BUSINESS
     val language: AppLanguage = AppLanguage.UZ,
     val darkTheme: Boolean = false,
     val notificationsLowStock: Boolean = true,
@@ -54,7 +54,7 @@ class SessionPreferences(private val context: Context) {
             sessionToken = p[Keys.SESSION_TOKEN],
             activeBusinessId = p[Keys.ACTIVE_BUSINESS_ID],
             activeBranchId = p[Keys.ACTIVE_BRANCH_ID],
-            activeMode = p[Keys.ACTIVE_MODE] ?: "BUSINESS",
+            activeMode = p[Keys.ACTIVE_MODE] ?: "PERSONAL",
             language = lang,
             darkTheme = p[Keys.DARK_THEME] ?: false,
             notificationsLowStock = p[Keys.NOTIF_LOW_STOCK] ?: true,

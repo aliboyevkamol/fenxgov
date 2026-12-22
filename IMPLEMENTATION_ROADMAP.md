@@ -1,0 +1,30 @@
+# PulDaftar 2.0 — IMPLEMENTATION ROADMAP
+
+- **PHASE 0 — Audit & Architecture** (Done): `PRODUCT_AUDIT.md`, `ARCHITECTURE_AUDIT.md`, `SECURITY_AUDIT.md`, `ROLE_PERMISSION_MATRIX.md`.
+- **PHASE 1 — Personal Finance Independence**:
+  - Personal-only registration & onboarding (zero forced business setup).
+  - Room `v2` with safe `MIGRATION_1_2`: `personal_budgets`, `savings_goals`, `savings_contributions`, `recurring_transactions`, `custom_categories`.
+  - Wallet edit & archive.
+  - Period selector (Today, Yesterday, Week, Month, Prev Month, Custom).
+  - Personal dashboard cards: Balance, Income, Expense, Net Flow, Budget progress, Savings progress, Recurring upcoming, Charts.
+  - Strict `ownerId` + `scope="PERSONAL"` isolation.
+- **PHASE 2 — Business Operating Modes & Multi-Business**:
+  - `operatingMode`: `SIMPLE_ACCOUNTING`, `RETAIL_POS`, `SERVICE_BUSINESS`.
+  - Module toggles: `posEnabled`, `inventoryEnabled`, `servicesEnabled`, `debtsEnabled`, `employeesEnabled`.
+  - Create & switch between multiple businesses cleanly without cross-business leakage.
+  - Service catalog & service records for Service Business mode.
+  - Adaptive Business bottom navigation hiding disabled modules.
+- **PHASE 3 — Roles, Permissions & Employees Redesign**:
+  - Friendly Uzbek grouped permission catalog (12 groups, readable labels & descriptions, zero raw keys exposed).
+  - Search permissions, Select All / Deselect All per group, role preview summary, branch access scope, data visibility scope, approval limit.
+  - Editable templates: Owner, Administrator, Manager, Accountant, Cashier, Seller, Warehouse Manager, Custom.
+  - Separate Employee Invitation flow (Draft / Pending / Active / Suspended / Removed) with honest SMS provider boundary.
+- **PHASE 4 — Backend, PostgreSQL Migration & Honest Sync**:
+  - `002_personal_modes_roles.sql` migration.
+  - Real Go REST API modular routes with authorization middleware, input validation, and PostgreSQL persistence boundary (never blindly claiming ACK without commit).
+  - Android sync honesty fix: keep records `PENDING` until genuine server ACK.
+- **PHASE 5 — Admin Panel Upgrade**:
+  - Real authenticated login flow, user/business management views, system health check against `/api/v1/health`, audit log viewer, strict privacy boundary excluding personal finance records.
+- **PHASE 6 — Automated Tests & Build Verification**:
+  - Robolectric/JUnit unit tests covering personal ledger, transfers, budgets, savings accounting, recurring deduplication, business isolation, RBAC defaults, FEFO, and partial debt repayments.
+  - Full `./gradlew :app:testDebugUnitTest` and `compile_applet` verification.

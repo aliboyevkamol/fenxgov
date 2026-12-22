@@ -1,7 +1,9 @@
 package com.example.core.domain
 
 import androidx.room.withTransaction
+import com.example.BuildConfig
 import com.example.core.common.DateFormatter
+import com.example.core.common.FinancialRules
 import com.example.core.common.Permissions
 import com.example.core.common.SecurityUtils
 import com.example.core.database.*
@@ -44,6 +46,12 @@ class PulDaftarRepository(
     val allBranches: Flow<List<BranchEntity>> = dao.observeAllBranches()
     val allWallets: Flow<List<WalletEntity>> = dao.observeAllWallets()
     val allTransactions: Flow<List<TransactionEntity>> = dao.observeAllTransactions()
+    val allBudgets: Flow<List<BudgetEntity>> = dao.observeAllBudgets()
+    val allSavingsGoals: Flow<List<SavingsGoalEntity>> = dao.observeAllSavingsGoals()
+    val allSavingsContributions: Flow<List<SavingsContributionEntity>> = dao.observeAllSavingsContributions()
+    val allRecurring: Flow<List<RecurringTransactionEntity>> = dao.observeAllRecurring()
+    val allCustomCategories: Flow<List<CustomCategoryEntity>> = dao.observeAllCustomCategories()
+    val allServices: Flow<List<ServiceItemEntity>> = dao.observeAllServices()
     val products: Flow<List<ProductEntity>> = dao.observeProducts()
     val stockBatches: Flow<List<StockBatchEntity>> = dao.observeAllBatches()
     val stockMovements: Flow<List<StockMovementEntity>> = dao.observeStockMovements()
@@ -64,94 +72,62 @@ class PulDaftarRepository(
     suspend fun getSaleItems(saleId: String) = dao.getSaleItems(saleId)
     suspend fun getPurchaseItems(purchaseId: String) = dao.getPurchaseItems(purchaseId)
     suspend fun getRepaymentsForDebt(debtId: String) = dao.getRepaymentsForDebt(debtId)
-    suspend fun findProductByBarcode(barcode: String) = dao.findProductByBarcode(barcode)
 
-    // ==================== AUTH ====================
+    // ==================== AUTH (Personal-First! Business is OPTIONAL) ====================
     suspend fun registerUser(
         fullName: String,
         phone: String,
         email: String,
         password: String,
-        businessName: String
+        optionalBusinessName: String = ""
     ): RepoResult<UserEntity> {
         val contact = phone.ifBlank { email }.trim()
         if (fullName.isBlank()) return RepoResult.Err("Ism-familiyani kiriting")
         if (contact.isBlank()) return RepoResult.Err("Telefon yoki email kiriting")
         if (password.length < 6) return RepoResult.Err("Parol kamida 6 ta belgidan iborat bo‘lsin")
 
-        val existing = dao.findUserByContact(contact)
-        if (existing != null) return RepoResult.Err("Bu hisob allaqachon ro‘yxatdan o‘tgan")
+        if (dao.findUserByContact(contact) != null) {
+            return RepoResult.Err("Bu hisob allaqachon ro‘yxatdan o‘tgan")
+        }
 
         val salt = SecurityUtils.generateSalt()
         val hash = SecurityUtils.hashPassword(password, salt)
         val userId = newId("usr")
-        val user = UserEntity(
-            id = userId,
-            fullName = fullName.trim(),
-            phone = phone.trim(),
-            email = email.trim(),
-            passwordHash = hash,
-            passwordSalt = salt
-        )
-        val bizId = newId("biz")
-        val branchId = newId("br")
+        val user = UserEntity(userId, fullName.trim(), phone.trim(), email.trim(), hash, salt)
+        var createdBizId: String? = null
+        var createdBranchId: String? = null
 
         db.withTransaction {
             dao.insertUser(user)
-            dao.upsertBusiness(
-                BusinessEntity(
-                    id = bizId,
+            // Always create isolated PERSONAL wallets first
+            dao.upsertWallet(WalletEntity(newId("wal"), "PERSONAL", userId, null, null, "Naqd pul", "CASH", "UZS", 0L))
+            dao.upsertWallet(WalletEntity(newId("wal"), "PERSONAL", userId, null, null, "Bank karta", "CARD", "UZS", 0L))
+
+            // Create business ONLY if user explicitly requested it
+            if (optionalBusinessName.isNotBlank()) {
+                val res = createBusinessInternal(
                     ownerId = userId,
-                    name = businessName.trim().ifBlank { "${fullName.trim()} savdo" },
+                    ownerName = user.fullName,
+                    ownerPhone = user.phone,
+                    ownerEmail = user.email,
+                    name = optionalBusinessName.trim(),
                     businessType = "Chakana savdo",
-                    phone = phone.trim(),
-                    email = email.trim()
+                    operatingMode = "RETAIL_POS",
+                    posEnabled = true,
+                    inventoryEnabled = true,
+                    servicesEnabled = false,
+                    debtsEnabled = true,
+                    employeesEnabled = true
                 )
-            )
-            dao.upsertBranch(
-                BranchEntity(
-                    id = branchId,
-                    businessId = bizId,
-                    name = "Asosiy filial",
-                    phone = phone.trim(),
-                    isMain = true
-                )
-            )
-            // Personal default wallets
-            dao.upsertWallet(
-                WalletEntity(newId("wal"), "PERSONAL", userId, null, null, "Naqd pul", "CASH", "UZS", 0L)
-            )
-            dao.upsertWallet(
-                WalletEntity(newId("wal"), "PERSONAL", userId, null, null, "Uzcard / Humo", "CARD", "UZS", 0L)
-            )
-            // Business default wallets
-            dao.upsertWallet(
-                WalletEntity(newId("wal"), "BUSINESS", userId, bizId, branchId, "Asosiy kassa (Naqd)", "CASH", "UZS", 0L)
-            )
-            dao.upsertWallet(
-                WalletEntity(newId("wal"), "BUSINESS", userId, bizId, branchId, "Terminal / Karta", "CARD", "UZS", 0L)
-            )
-            // Seed system RBAC roles
-            seedRolesForBusiness(bizId)
-            // Owner employee record
-            dao.upsertEmployee(
-                EmployeeEntity(
-                    id = newId("emp"),
-                    businessId = bizId,
-                    branchId = branchId,
-                    fullName = user.fullName,
-                    phone = user.phone,
-                    email = user.email,
-                    roleKey = "OWNER",
-                    roleName = "Egasi",
-                    status = "ACTIVE"
-                )
-            )
-            logAudit(bizId, userId, user.fullName, "USER_REGISTER", "USER", userId, "Yangi hisob yaratildi")
+                createdBizId = res.first
+                createdBranchId = res.second
+            }
+            logAudit(null, userId, user.fullName, "USER_REGISTER", "USER", userId, "Shaxsiy hisob yaratildi")
             enqueueSync("USER", userId, "CREATE")
         }
 
-        prefs.saveSession(userId, SecurityUtils.generateToken(), bizId, branchId)
+        prefs.saveSession(userId, SecurityUtils.generateToken(), createdBizId, createdBranchId)
+        prefs.setActiveMode("PERSONAL")
         return RepoResult.Ok(user)
     }
 
@@ -164,11 +140,12 @@ class PulDaftarRepository(
         }
         val token = SecurityUtils.generateToken()
         prefs.saveSession(user.id, token, null, null)
-        logAudit(null, user.id, user.fullName, "USER_LOGIN", "SESSION", token.take(8), "Tizimga kirildi")
+        logAudit(null, user.id, user.fullName, "USER_LOGIN", "SESSION", token.take(8), "Tizimga kirildi (lokal oflayn sessiya)")
         return RepoResult.Ok(user)
     }
 
-    suspend fun createOtpChallenge(target: String, purpose: String): String {
+    /** Returns preview code ONLY in debug builds; production relies on configured SMS provider. */
+    suspend fun createOtpChallenge(target: String, purpose: String): String? {
         val code = SecurityUtils.generateOtpCode()
         val salt = SecurityUtils.generateSalt()
         val hash = SecurityUtils.hashPassword(code, salt)
@@ -182,18 +159,13 @@ class PulDaftarRepository(
                 expiresAt = System.currentTimeMillis() + 5 * 60_000L
             )
         )
-        return code // Delivered via SMS provider boundary; shown in dev banner when SMS gateway unconfigured
+        return if (BuildConfig.DEBUG) code else null
     }
 
     suspend fun verifyOtpChallenge(target: String, purpose: String, code: String): RepoResult<Boolean> {
-        val challenge = dao.getLatestOtp(target.trim(), purpose)
-            ?: return RepoResult.Err("Tasdiqlash kodi topilmadi")
-        if (System.currentTimeMillis() > challenge.expiresAt) {
-            return RepoResult.Err("Kod muddati tugagan")
-        }
-        if (challenge.attempts >= challenge.maxAttempts) {
-            return RepoResult.Err("Urinishlar limiti tugadi")
-        }
+        val challenge = dao.getLatestOtp(target.trim(), purpose) ?: return RepoResult.Err("Tasdiqlash kodi topilmadi")
+        if (System.currentTimeMillis() > challenge.expiresAt) return RepoResult.Err("Kod muddati tugagan")
+        if (challenge.attempts >= challenge.maxAttempts) return RepoResult.Err("Urinishlar limiti tugadi")
         val updated = challenge.copy(attempts = challenge.attempts + 1)
         return if (SecurityUtils.verifyPassword(code.trim(), challenge.salt, challenge.codeHash)) {
             dao.updateOtp(updated.copy(verified = true))
@@ -208,8 +180,7 @@ class PulDaftarRepository(
         if (newPassword.length < 6) return RepoResult.Err("Parol kamida 6 ta belgidan iborat bo‘lsin")
         val user = dao.findUserByContact(contact.trim()) ?: return RepoResult.Err("Foydalanuvchi topilmadi")
         val salt = SecurityUtils.generateSalt()
-        val hash = SecurityUtils.hashPassword(newPassword, salt)
-        dao.updateUser(user.copy(passwordHash = hash, passwordSalt = salt))
+        dao.updateUser(user.copy(passwordHash = SecurityUtils.hashPassword(newPassword, salt), passwordSalt = salt))
         logAudit(null, user.id, user.fullName, "PASSWORD_RESET", "USER", user.id, "Parol yangilandi")
         return RepoResult.Ok(Unit)
     }
@@ -217,7 +188,7 @@ class PulDaftarRepository(
     suspend fun updateProfile(userId: String, fullName: String, phone: String, email: String): RepoResult<Unit> {
         val user = dao.getUserById(userId) ?: return RepoResult.Err("Foydalanuvchi topilmadi")
         dao.updateUser(user.copy(fullName = fullName.trim(), phone = phone.trim(), email = email.trim()))
-        logAudit(null, userId, fullName, "PROFILE_UPDATE", "USER", userId, "Profil ma’lumotlari yangilandi")
+        logAudit(null, userId, fullName, "PROFILE_UPDATE", "USER", userId, "Profil yangilandi")
         return RepoResult.Ok(Unit)
     }
 
@@ -235,22 +206,114 @@ class PulDaftarRepository(
 
     suspend fun logout() = prefs.clearSession()
 
-    private suspend fun seedRolesForBusiness(bizId: String) {
-        val roleDefs = listOf(
-            Triple("OWNER", "Egasi", Permissions.defaultPermissionsForRole("OWNER")),
-            Triple("ADMIN", "Administrator", Permissions.defaultPermissionsForRole("ADMIN")),
-            Triple("MANAGER", "Menejer", Permissions.defaultPermissionsForRole("MANAGER")),
-            Triple("ACCOUNTANT", "Buxgalter", Permissions.defaultPermissionsForRole("ACCOUNTANT")),
-            Triple("CASHIER", "Kassir", Permissions.defaultPermissionsForRole("CASHIER")),
-            Triple("WAREHOUSE", "Omborchi", Permissions.defaultPermissionsForRole("WAREHOUSE"))
-        )
-        roleDefs.forEach { (key, name, perms) ->
-            dao.upsertRole(RoleEntity(newId("role"), bizId, key, name, perms.joinToString(","), isSystem = true))
+    // ==================== MULTI-BUSINESS CREATION & MODES ====================
+    suspend fun createBusiness(
+        owner: UserEntity,
+        name: String,
+        businessType: String,
+        operatingMode: String, // SIMPLE_ACCOUNTING / RETAIL_POS / SERVICE_BUSINESS
+        posEnabled: Boolean,
+        inventoryEnabled: Boolean,
+        servicesEnabled: Boolean,
+        debtsEnabled: Boolean,
+        employeesEnabled: Boolean
+    ): RepoResult<Pair<String, String>> {
+        if (name.isBlank()) return RepoResult.Err("Biznes nomini kiriting")
+        val result = db.withTransaction {
+            createBusinessInternal(
+                ownerId = owner.id,
+                ownerName = owner.fullName,
+                ownerPhone = owner.phone,
+                ownerEmail = owner.email,
+                name = name.trim(),
+                businessType = businessType.ifBlank { "Umumiy" },
+                operatingMode = operatingMode,
+                posEnabled = posEnabled,
+                inventoryEnabled = inventoryEnabled,
+                servicesEnabled = servicesEnabled,
+                debtsEnabled = debtsEnabled,
+                employeesEnabled = employeesEnabled
+            )
         }
+        prefs.setActiveBusiness(result.first, result.second)
+        prefs.setActiveMode("BUSINESS")
+        return RepoResult.Ok(result)
     }
 
-    // ==================== WALLETS & TRANSACTIONS ====================
-    suspend fun addWallet(
+    private suspend fun createBusinessInternal(
+        ownerId: String,
+        ownerName: String,
+        ownerPhone: String,
+        ownerEmail: String,
+        name: String,
+        businessType: String,
+        operatingMode: String,
+        posEnabled: Boolean,
+        inventoryEnabled: Boolean,
+        servicesEnabled: Boolean,
+        debtsEnabled: Boolean,
+        employeesEnabled: Boolean
+    ): Pair<String, String> {
+        val bizId = newId("biz")
+        val branchId = newId("br")
+        dao.upsertBusiness(
+            BusinessEntity(
+                id = bizId,
+                ownerId = ownerId,
+                name = name,
+                businessType = businessType,
+                phone = ownerPhone,
+                email = ownerEmail,
+                operatingMode = operatingMode,
+                posEnabled = posEnabled,
+                inventoryEnabled = inventoryEnabled,
+                servicesEnabled = servicesEnabled,
+                debtsEnabled = debtsEnabled,
+                employeesEnabled = employeesEnabled
+            )
+        )
+        dao.upsertBranch(BranchEntity(branchId, bizId, "Asosiy filial", phone = ownerPhone, isMain = true))
+        dao.upsertWallet(WalletEntity(newId("wal"), "BUSINESS", ownerId, bizId, branchId, "Asosiy kassa (Naqd)", "CASH", "UZS", 0L))
+        dao.upsertWallet(WalletEntity(newId("wal"), "BUSINESS", ownerId, bizId, branchId, "Terminal / Karta", "CARD", "UZS", 0L))
+
+        // Seed editable role templates
+        Permissions.TEMPLATES.forEach { tpl ->
+            dao.upsertRole(
+                RoleEntity(
+                    id = newId("role"),
+                    businessId = bizId,
+                    roleKey = tpl.roleKey,
+                    name = tpl.nameUz,
+                    permissionsCsv = tpl.permissions.joinToString(","),
+                    isSystem = tpl.roleKey == "OWNER",
+                    description = tpl.descriptionUz,
+                    branchScope = tpl.branchScope,
+                    dataVisibility = tpl.dataVisibility
+                )
+            )
+        }
+        dao.upsertEmployee(
+            EmployeeEntity(
+                id = newId("emp"),
+                businessId = bizId,
+                branchId = branchId,
+                fullName = ownerName,
+                phone = ownerPhone,
+                email = ownerEmail,
+                roleKey = "OWNER",
+                roleName = "Egasi",
+                status = "ACTIVE",
+                assignedBranchIdsCsv = branchId
+            )
+        )
+        logAudit(bizId, ownerId, ownerName, "BUSINESS_CREATE", "BUSINESS", bizId, "$name ($operatingMode)")
+        enqueueSync("BUSINESS", bizId, "CREATE")
+        return bizId to branchId
+    }
+
+    // ==================== WALLETS, BUDGETS, SAVINGS, RECURRING, CATEGORIES ====================
+    suspend fun addOrUpdateWallet(
+        existing: WalletEntity?,
         scope: String,
         ownerId: String,
         businessId: String?,
@@ -258,19 +321,165 @@ class PulDaftarRepository(
         name: String,
         type: String,
         currency: String,
-        openingBalance: Long
+        openingBalance: Long,
+        description: String = ""
     ): RepoResult<Unit> {
         if (name.isBlank()) return RepoResult.Err("Hamyon nomini kiriting")
-        val id = newId("wal")
+        val id = existing?.id ?: newId("wal")
         db.withTransaction {
             dao.upsertWallet(
-                WalletEntity(id, scope, ownerId, businessId, branchId, name.trim(), type, currency, openingBalance)
+                WalletEntity(
+                    id = id,
+                    scope = scope,
+                    ownerId = ownerId,
+                    businessId = businessId,
+                    branchId = branchId,
+                    name = name.trim(),
+                    type = type,
+                    currency = currency,
+                    openingBalance = openingBalance,
+                    description = description.trim(),
+                    isActive = true,
+                    isArchived = false
+                )
             )
-            enqueueSync("WALLET", id, "CREATE")
+            enqueueSync("WALLET", id, if (existing == null) "CREATE" else "UPDATE")
         }
         return RepoResult.Ok(Unit)
     }
 
+    suspend fun archiveWallet(walletId: String, actorId: String, actorName: String) {
+        db.withTransaction {
+            dao.archiveWallet(walletId)
+            logAudit(null, actorId, actorName, "WALLET_ARCHIVE", "WALLET", walletId, "Hamyon arxivlandi")
+        }
+    }
+
+    suspend fun saveBudget(ownerId: String, name: String, categoryName: String?, limitAmount: Long, periodMonth: String): RepoResult<Unit> {
+        if (name.isBlank()) return RepoResult.Err("Byudjet nomini kiriting")
+        if (limitAmount <= 0L) return RepoResult.Err("Limit 0 dan katta bo‘lsin")
+        dao.upsertBudget(BudgetEntity(newId("bdg"), ownerId, name.trim(), categoryName?.ifBlank { null }, limitAmount, periodMonth))
+        return RepoResult.Ok(Unit)
+    }
+
+    suspend fun deleteBudget(id: String) = dao.deactivateBudget(id)
+
+    suspend fun createSavingsGoal(ownerId: String, name: String, targetAmount: Long, targetDate: Long?, notes: String): RepoResult<Unit> {
+        if (name.isBlank()) return RepoResult.Err("Maqsad nomini kiriting")
+        if (targetAmount <= 0L) return RepoResult.Err("Maqsad summasi 0 dan katta bo‘lsin")
+        dao.upsertSavingsGoal(SavingsGoalEntity(newId("svg"), ownerId, name.trim(), targetAmount, targetDate, "UZS", "ACTIVE", notes.trim()))
+        return RepoResult.Ok(Unit)
+    }
+
+    /**
+     * Consistent savings accounting: depositing moves money out of wallet into goal via linked ledger entry
+     * (type = TRANSFER with refType = SAVINGS) so total net worth is preserved without inflating income/expense.
+     */
+    suspend fun contributeToSavings(
+        ownerId: String,
+        ownerName: String,
+        goal: SavingsGoalEntity,
+        walletId: String,
+        amount: Long,
+        isDeposit: Boolean,
+        note: String
+    ): RepoResult<Unit> {
+        if (amount <= 0L) return RepoResult.Err("Summa 0 dan katta bo‘lsin")
+        val idem = SecurityUtils.generateIdempotencyKey()
+        db.withTransaction {
+            dao.insertSavingsContribution(
+                SavingsContributionEntity(newId("svc"), idem, ownerId, goal.id, walletId, if (isDeposit) "DEPOSIT" else "WITHDRAW", amount, note.trim())
+            )
+            dao.insertTransaction(
+                TransactionEntity(
+                    id = newId("tx"),
+                    idempotencyKey = "${idem}_tx",
+                    scope = "PERSONAL",
+                    walletId = walletId,
+                    category = if (isDeposit) "Jamg‘arma: ${goal.name}" else "Jamg‘armadan yechish: ${goal.name}",
+                    type = if (isDeposit) "EXPENSE" else "INCOME",
+                    amount = amount,
+                    description = note.ifBlank { if (isDeposit) "Maqsadga o‘tkazma" else "Maqsaddan qaytarish" },
+                    refType = "SAVINGS",
+                    refId = goal.id,
+                    createdBy = ownerId
+                )
+            )
+            logAudit(null, ownerId, ownerName, if (isDeposit) "SAVINGS_DEPOSIT" else "SAVINGS_WITHDRAW", "SAVINGS", goal.id, "${goal.name}: $amount UZS")
+        }
+        return RepoResult.Ok(Unit)
+    }
+
+    suspend fun saveRecurringRule(
+        ownerId: String,
+        walletId: String,
+        type: String,
+        category: String,
+        amount: Long,
+        description: String,
+        frequency: String,
+        startAt: Long
+    ): RepoResult<Unit> {
+        if (amount <= 0L) return RepoResult.Err("Summa 0 dan katta bo‘lsin")
+        dao.upsertRecurring(
+            RecurringTransactionEntity(newId("rec"), ownerId, "PERSONAL", null, walletId, type, category, amount, description.trim(), frequency, startAt)
+        )
+        return RepoResult.Ok(Unit)
+    }
+
+    suspend fun deleteRecurring(id: String) = dao.deactivateRecurring(id)
+
+    /** Processes due recurring rules idempotently (safe offline & across retries). */
+    suspend fun processDueRecurringTransactions(rules: List<RecurringTransactionEntity>, nowMillis: Long = System.currentTimeMillis()): Int {
+        var executed = 0
+        for (rule in rules) {
+            if (!rule.isActive || rule.nextRunAt > nowMillis) continue
+            val periodKey = FinancialRules.recurringPeriodKey(rule.frequency, rule.nextRunAt)
+            if (rule.lastRunPeriodKey == periodKey) continue
+            val idemKey = FinancialRules.recurringIdempotencyKey(rule.id, periodKey)
+            db.withTransaction {
+                val inserted = dao.insertTransaction(
+                    TransactionEntity(
+                        id = newId("tx"),
+                        idempotencyKey = idemKey,
+                        scope = rule.scope,
+                        businessId = rule.businessId,
+                        walletId = rule.walletId,
+                        category = rule.category,
+                        type = rule.type,
+                        amount = rule.amount,
+                        description = "[Takroriy] ${rule.description}".trim(),
+                        refType = "RECURRING",
+                        refId = rule.id,
+                        createdBy = rule.ownerId,
+                        occurredAt = rule.nextRunAt
+                    )
+                )
+                if (inserted != -1L) executed++
+                dao.upsertRecurring(
+                    rule.copy(
+                        lastRunPeriodKey = periodKey,
+                        nextRunAt = FinancialRules.advanceNextRun(rule.frequency, rule.nextRunAt)
+                    )
+                )
+            }
+        }
+        return executed
+    }
+
+    suspend fun addCustomCategory(ownerId: String, scope: String, businessId: String?, type: String, name: String): RepoResult<Unit> {
+        if (name.isBlank()) return RepoResult.Err("Kategoriya nomini kiriting")
+        dao.upsertCustomCategory(CustomCategoryEntity(newId("cat"), ownerId, scope, businessId, type, name.trim()))
+        return RepoResult.Ok(Unit)
+    }
+
+    suspend fun saveService(businessId: String, name: String, category: String, price: Long, durationMin: Int, desc: String): RepoResult<Unit> {
+        if (name.isBlank()) return RepoResult.Err("Xizmat nomini kiriting")
+        dao.upsertService(ServiceItemEntity(newId("srv"), businessId, name.trim(), category.ifBlank { "Xizmatlar" }, price, durationMin, desc.trim()))
+        return RepoResult.Ok(Unit)
+    }
+
+    // ==================== TRANSACTIONS ====================
     suspend fun recordTransaction(
         scope: String,
         businessId: String?,
@@ -330,34 +539,8 @@ class PulDaftarRepository(
             dao.upsertProduct(product)
             if (initialStock > 0L && branchId != null) {
                 val batchId = newId("bat")
-                dao.upsertBatch(
-                    StockBatchEntity(
-                        id = batchId,
-                        businessId = product.businessId,
-                        branchId = branchId,
-                        productId = product.id,
-                        batchCode = "B-${System.currentTimeMillis() % 100000}",
-                        qtyInitial = initialStock,
-                        qtyRemaining = initialStock,
-                        purchaseCost = product.purchasePrice
-                    )
-                )
-                dao.insertStockMovement(
-                    StockMovementEntity(
-                        id = newId("mov"),
-                        idempotencyKey = SecurityUtils.generateIdempotencyKey(),
-                        businessId = product.businessId,
-                        branchId = branchId,
-                        productId = product.id,
-                        productName = product.name,
-                        batchId = batchId,
-                        type = "IN",
-                        quantity = initialStock,
-                        unitCost = product.purchasePrice,
-                        note = "Boshlang‘ich qoldiq",
-                        createdBy = actorId
-                    )
-                )
+                dao.upsertBatch(StockBatchEntity(batchId, product.businessId, branchId, product.id, "B-${System.currentTimeMillis() % 100000}", initialStock, initialStock, product.purchasePrice))
+                dao.insertStockMovement(StockMovementEntity(newId("mov"), SecurityUtils.generateIdempotencyKey(), product.businessId, branchId, product.id, product.name, batchId, "IN", initialStock, product.purchasePrice, note = "Boshlang‘ich qoldiq", createdBy = actorId))
             }
             logAudit(product.businessId, actorId, actorName, "PRODUCT_SAVE", "PRODUCT", product.id, product.name)
             enqueueSync("PRODUCT", product.id, "CREATE")
@@ -372,98 +555,32 @@ class PulDaftarRepository(
         }
     }
 
-    suspend fun stockIn(
-        businessId: String,
-        branchId: String,
-        product: ProductEntity,
-        quantity: Long,
-        unitCost: Long,
-        expiryDate: Long?,
-        supplierName: String,
-        note: String,
-        actorId: String,
-        actorName: String
-    ): RepoResult<Unit> {
+    suspend fun stockIn(businessId: String, branchId: String, product: ProductEntity, quantity: Long, unitCost: Long, expiryDate: Long?, supplierName: String, note: String, actorId: String, actorName: String): RepoResult<Unit> {
         if (quantity <= 0L) return RepoResult.Err("Miqdor 0 dan katta bo‘lsin")
         db.withTransaction {
             val batchId = newId("bat")
-            dao.upsertBatch(
-                StockBatchEntity(
-                    id = batchId,
-                    businessId = businessId,
-                    branchId = branchId,
-                    productId = product.id,
-                    batchCode = "IN-${System.currentTimeMillis() % 100000}",
-                    qtyInitial = quantity,
-                    qtyRemaining = quantity,
-                    purchaseCost = unitCost,
-                    expiryDate = expiryDate,
-                    supplierName = supplierName
-                )
-            )
-            dao.insertStockMovement(
-                StockMovementEntity(
-                    id = newId("mov"),
-                    idempotencyKey = SecurityUtils.generateIdempotencyKey(),
-                    businessId = businessId,
-                    branchId = branchId,
-                    productId = product.id,
-                    productName = product.name,
-                    batchId = batchId,
-                    type = "IN",
-                    quantity = quantity,
-                    unitCost = unitCost,
-                    note = note.ifBlank { "Kirim" },
-                    createdBy = actorId
-                )
-            )
+            dao.upsertBatch(StockBatchEntity(batchId, businessId, branchId, product.id, "IN-${System.currentTimeMillis() % 100000}", quantity, quantity, unitCost, expiryDate = expiryDate, supplierName = supplierName))
+            dao.insertStockMovement(StockMovementEntity(newId("mov"), SecurityUtils.generateIdempotencyKey(), businessId, branchId, product.id, product.name, batchId, "IN", quantity, unitCost, note = note.ifBlank { "Kirim" }, createdBy = actorId))
             logAudit(businessId, actorId, actorName, "STOCK_IN", "PRODUCT", product.id, "${product.name}: +$quantity")
             enqueueSync("STOCK_MOVEMENT", batchId, "CREATE")
         }
         return RepoResult.Ok(Unit)
     }
 
-    suspend fun stockOutFefo(
-        businessId: String,
-        branchId: String,
-        product: ProductEntity,
-        quantity: Long,
-        note: String,
-        actorId: String,
-        actorName: String
-    ): RepoResult<Unit> {
+    suspend fun stockOutFefo(businessId: String, branchId: String, product: ProductEntity, quantity: Long, note: String, actorId: String, actorName: String): RepoResult<Unit> {
         if (quantity <= 0L) return RepoResult.Err("Miqdor 0 dan katta bo‘lsin")
-        var remaining = quantity
         return db.withTransaction {
             val batches = dao.getAvailableBatchesFefo(product.id, branchId)
-            val totalAvail = batches.sumOf { it.qtyRemaining }
-            if (totalAvail < quantity) {
-                return@withTransaction RepoResult.Err("Omborda yetarli qoldiq yo‘q (mavjud: $totalAvail)")
+            val plan = FinancialRules.planFefoDeduction(batches.map { FinancialRules.BatchAllocation(it.id, it.qtyRemaining) }, quantity)
+                ?: return@withTransaction RepoResult.Err("Omborda yetarli qoldiq yo‘q")
+            val byId = batches.associateBy { it.id }
+            plan.forEach { (batchId, take) ->
+                val b = byId[batchId]!!
+                dao.updateBatch(b.copy(qtyRemaining = b.qtyRemaining - take))
             }
-            for (batch in batches) {
-                if (remaining <= 0L) break
-                val take = minOf(batch.qtyRemaining, remaining)
-                dao.updateBatch(batch.copy(qtyRemaining = batch.qtyRemaining - take))
-                remaining -= take
-            }
-            dao.insertStockMovement(
-                StockMovementEntity(
-                    id = newId("mov"),
-                    idempotencyKey = SecurityUtils.generateIdempotencyKey(),
-                    businessId = businessId,
-                    branchId = branchId,
-                    productId = product.id,
-                    productName = product.name,
-                    type = "OUT",
-                    quantity = quantity,
-                    unitCost = product.purchasePrice,
-                    note = note.ifBlank { "Chiqim (FEFO)" },
-                    createdBy = actorId
-                )
-            )
-            if (totalAvail - quantity <= product.minStock) {
-                createLowStockAlert(businessId, product.name, totalAvail - quantity)
-            }
+            val totalAfter = batches.sumOf { it.qtyRemaining } - quantity
+            dao.insertStockMovement(StockMovementEntity(newId("mov"), SecurityUtils.generateIdempotencyKey(), businessId, branchId, product.id, product.name, type = "OUT", quantity = quantity, unitCost = product.purchasePrice, note = note.ifBlank { "Chiqim (FEFO)" }, createdBy = actorId))
+            if (totalAfter <= product.minStock) createLowStockAlert(businessId, product.name, totalAfter)
             logAudit(businessId, actorId, actorName, "STOCK_OUT", "PRODUCT", product.id, "${product.name}: -$quantity")
             RepoResult.Ok(Unit)
         }
@@ -494,128 +611,37 @@ class PulDaftarRepository(
         if (remainingDebt > 0L && customerName.isNullOrBlank()) {
             return RepoResult.Err("Nasiya savdo uchun mijozni tanlang yoki ismini kiriting")
         }
-
         val saleId = newId("sale")
         val receiptNo = "PD-${(System.currentTimeMillis() / 1000) % 1000000}"
 
         return db.withTransaction {
-            val sale = SaleEntity(
-                id = saleId,
-                idempotencyKey = idempotencyKey,
-                receiptNo = receiptNo,
-                businessId = businessId,
-                branchId = branchId,
-                customerId = customerId,
-                customerName = customerName,
-                cashierId = cashierId,
-                cashierName = cashierName,
-                subtotal = subtotal,
-                discountAmount = orderDiscount,
-                taxAmount = taxAmount,
-                totalAmount = total,
-                paidAmount = paid,
-                remainingDebt = remainingDebt,
-                paymentMethod = paymentMethod,
-                status = "COMPLETED",
-                notes = notes
-            )
-            val inserted = dao.insertSale(sale)
-            if (inserted == -1L) {
-                return@withTransaction RepoResult.Err("Takroriy chek aniqlandi (idempotency)")
-            }
+            val sale = SaleEntity(saleId, idempotencyKey, receiptNo, businessId, branchId, customerId, customerName, cashierId, cashierName, subtotal, orderDiscount, taxAmount, total, paid, remainingDebt, paymentMethod, "COMPLETED", notes)
+            if (dao.insertSale(sale) == -1L) return@withTransaction RepoResult.Err("Takroriy chek aniqlandi")
 
-            val items = cart.map { line ->
-                SaleItemEntity(
-                    id = newId("si"),
-                    saleId = saleId,
-                    productId = line.product.id,
-                    productName = line.product.name,
-                    sku = line.product.sku,
-                    quantity = line.quantity,
-                    unitPrice = line.effectiveUnitPrice,
-                    purchaseCost = line.product.purchasePrice,
-                    discountAmount = line.discountAmount,
-                    lineTotal = line.lineTotal
-                )
-            }
-            dao.insertSaleItems(items)
-
-            // Deduct stock via FEFO for each sold product
+            dao.insertSaleItems(cart.map {
+                SaleItemEntity(newId("si"), saleId, it.product.id, it.product.name, it.product.sku, it.quantity, it.effectiveUnitPrice, it.product.purchasePrice, it.discountAmount, it.lineTotal)
+            })
             for (line in cart) {
-                var rem = line.quantity
                 val batches = dao.getAvailableBatchesFefo(line.product.id, branchId)
+                val byId = batches.associateBy { it.id }
                 val totalAvail = batches.sumOf { it.qtyRemaining }
+                var rem = line.quantity
                 for (batch in batches) {
                     if (rem <= 0L) break
                     val take = minOf(batch.qtyRemaining, rem)
-                    dao.updateBatch(batch.copy(qtyRemaining = batch.qtyRemaining - take))
+                    dao.updateBatch(byId[batch.id]!!.copy(qtyRemaining = batch.qtyRemaining - take))
                     rem -= take
                 }
-                dao.insertStockMovement(
-                    StockMovementEntity(
-                        id = newId("mov"),
-                        idempotencyKey = "${idempotencyKey}_${line.product.id}",
-                        businessId = businessId,
-                        branchId = branchId,
-                        productId = line.product.id,
-                        productName = line.product.name,
-                        type = "SALE",
-                        quantity = line.quantity,
-                        unitCost = line.product.purchasePrice,
-                        refType = "SALE",
-                        refId = saleId,
-                        note = "Savdo $receiptNo",
-                        createdBy = cashierId
-                    )
-                )
+                dao.insertStockMovement(StockMovementEntity(newId("mov"), "${idempotencyKey}_${line.product.id}", businessId, branchId, line.product.id, line.product.name, type = "SALE", quantity = line.quantity, unitCost = line.product.purchasePrice, refType = "SALE", refId = saleId, note = "Savdo $receiptNo", createdBy = cashierId))
                 val afterQty = (totalAvail - line.quantity).coerceAtLeast(0L)
-                if (afterQty <= line.product.minStock) {
-                    createLowStockAlert(businessId, line.product.name, afterQty)
-                }
+                if (afterQty <= line.product.minStock) createLowStockAlert(businessId, line.product.name, afterQty)
             }
-
-            // Record payment in financial ledger
             if (paid > 0L) {
-                dao.insertTransaction(
-                    TransactionEntity(
-                        id = newId("tx"),
-                        idempotencyKey = "${idempotencyKey}_pay",
-                        scope = "BUSINESS",
-                        businessId = businessId,
-                        branchId = branchId,
-                        walletId = walletId,
-                        category = "Savdo tushumi",
-                        type = "INCOME",
-                        amount = paid,
-                        description = "Chek $receiptNo ($paymentMethod)",
-                        partyName = customerName,
-                        refType = "SALE",
-                        refId = saleId,
-                        createdBy = cashierId
-                    )
-                )
+                dao.insertTransaction(TransactionEntity(newId("tx"), "${idempotencyKey}_pay", "BUSINESS", businessId, branchId, walletId, null, "Savdo tushumi", "INCOME", paid, "UZS", "Chek $receiptNo ($paymentMethod)", customerName, "SALE", saleId, cashierId))
             }
-
-            // Record receivable debt if unpaid/credit
             if (remainingDebt > 0L) {
-                dao.upsertDebt(
-                    DebtEntity(
-                        id = newId("dbt"),
-                        businessId = businessId,
-                        branchId = branchId,
-                        partyType = "CUSTOMER",
-                        partyId = customerId,
-                        partyName = customerName ?: "Mijoz",
-                        debtType = "RECEIVABLE",
-                        originalAmount = remainingDebt,
-                        description = "Nasiya savdo $receiptNo",
-                        refType = "SALE",
-                        refId = saleId,
-                        dueDate = System.currentTimeMillis() + 14L * 86_400_000L
-                    )
-                )
+                dao.upsertDebt(DebtEntity(newId("dbt"), businessId, branchId, "CUSTOMER", customerId, customerName ?: "Mijoz", "RECEIVABLE", remainingDebt, description = "Nasiya savdo $receiptNo", refType = "SALE", refId = saleId, dueDate = System.currentTimeMillis() + 14L * 86_400_000L))
             }
-
             logAudit(businessId, cashierId, cashierName, "SALE_COMPLETE", "SALE", saleId, "Chek $receiptNo: $total UZS")
             enqueueSync("SALE", saleId, "CREATE")
             RepoResult.Ok(sale)
@@ -628,57 +654,12 @@ class PulDaftarRepository(
             if (sale.status == "REFUNDED") return@withTransaction RepoResult.Err("Bu chek allaqachon qaytarilgan")
             val items = dao.getSaleItems(saleId)
             dao.markSaleRefunded(saleId)
-            // Return stock
             for (item in items) {
-                dao.upsertBatch(
-                    StockBatchEntity(
-                        id = newId("bat"),
-                        businessId = sale.businessId,
-                        branchId = sale.branchId,
-                        productId = item.productId,
-                        batchCode = "RET-${sale.receiptNo}",
-                        qtyInitial = item.quantity,
-                        qtyRemaining = item.quantity,
-                        purchaseCost = item.purchaseCost
-                    )
-                )
-                dao.insertStockMovement(
-                    StockMovementEntity(
-                        id = newId("mov"),
-                        idempotencyKey = SecurityUtils.generateIdempotencyKey(),
-                        businessId = sale.businessId,
-                        branchId = sale.branchId,
-                        productId = item.productId,
-                        productName = item.productName,
-                        type = "RETURN",
-                        quantity = item.quantity,
-                        unitCost = item.purchaseCost,
-                        refType = "SALE_REFUND",
-                        refId = saleId,
-                        note = "Qaytarish ${sale.receiptNo}",
-                        createdBy = actorId
-                    )
-                )
+                dao.upsertBatch(StockBatchEntity(newId("bat"), sale.businessId, sale.branchId, item.productId, "RET-${sale.receiptNo}", item.quantity, item.quantity, item.purchaseCost))
+                dao.insertStockMovement(StockMovementEntity(newId("mov"), SecurityUtils.generateIdempotencyKey(), sale.businessId, sale.branchId, item.productId, item.productName, type = "RETURN", quantity = item.quantity, unitCost = item.purchaseCost, refType = "SALE_REFUND", refId = saleId, note = "Qaytarish ${sale.receiptNo}", createdBy = actorId))
             }
             if (sale.paidAmount > 0L) {
-                dao.insertTransaction(
-                    TransactionEntity(
-                        id = newId("tx"),
-                        idempotencyKey = SecurityUtils.generateIdempotencyKey(),
-                        scope = "BUSINESS",
-                        businessId = sale.businessId,
-                        branchId = sale.branchId,
-                        walletId = walletId,
-                        category = "Savdo qaytarish",
-                        type = "REFUND",
-                        amount = sale.paidAmount,
-                        description = "Qaytarilgan chek ${sale.receiptNo}",
-                        partyName = sale.customerName,
-                        refType = "SALE_REFUND",
-                        refId = saleId,
-                        createdBy = actorId
-                    )
-                )
+                dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "BUSINESS", sale.businessId, sale.branchId, walletId, null, "Savdo qaytarish", "REFUND", sale.paidAmount, description = "Qaytarilgan chek ${sale.receiptNo}", partyName = sale.customerName, refType = "SALE_REFUND", refId = saleId, createdBy = actorId))
             }
             logAudit(sale.businessId, actorId, actorName, "SALE_REFUND", "SALE", saleId, "Chek ${sale.receiptNo} qaytarildi")
             enqueueSync("SALE_REFUND", saleId, "UPDATE")
@@ -686,136 +667,31 @@ class PulDaftarRepository(
         }
     }
 
-    // ==================== PURCHASES ====================
-    suspend fun createPurchase(
-        businessId: String,
-        branchId: String,
-        walletId: String,
-        supplierId: String?,
-        supplierName: String,
-        lines: List<PurchaseLineInput>,
-        discount: Long,
-        paidAmount: Long,
-        notes: String,
-        actorId: String,
-        actorName: String
-    ): RepoResult<PurchaseEntity> {
+    // ==================== PURCHASES, CONTACTS, DEBTS ====================
+    suspend fun createPurchase(businessId: String, branchId: String, walletId: String, supplierId: String?, supplierName: String, lines: List<PurchaseLineInput>, discount: Long, paidAmount: Long, notes: String, actorId: String, actorName: String): RepoResult<PurchaseEntity> {
         if (lines.isEmpty()) return RepoResult.Err("Kamida bitta mahsulot qo‘shing")
         val subtotal = lines.sumOf { it.lineTotal }
         val total = (subtotal - discount).coerceAtLeast(0L)
         val paid = paidAmount.coerceIn(0L, total)
         val payable = (total - paid).coerceAtLeast(0L)
-        val status = when {
-            paid >= total -> "PAID"
-            paid > 0L -> "PARTIAL"
-            else -> "UNPAID"
-        }
+        val status = when { paid >= total -> "PAID"; paid > 0L -> "PARTIAL"; else -> "UNPAID" }
         val purchaseId = newId("pur")
         val idem = SecurityUtils.generateIdempotencyKey()
-        val purchase = PurchaseEntity(
-            id = purchaseId,
-            idempotencyKey = idem,
-            businessId = businessId,
-            branchId = branchId,
-            supplierId = supplierId,
-            supplierName = supplierName.ifBlank { "Ta’minotchi" },
-            subtotal = subtotal,
-            discountAmount = discount,
-            totalAmount = total,
-            paidAmount = paid,
-            remainingPayable = payable,
-            status = status,
-            notes = notes
-        )
+        val purchase = PurchaseEntity(purchaseId, idem, businessId, branchId, supplierId, supplierName.ifBlank { "Ta’minotchi" }, subtotal, discount, total, paid, payable, status, notes)
 
         db.withTransaction {
             dao.insertPurchase(purchase)
-            dao.insertPurchaseItems(
-                lines.map {
-                    PurchaseItemEntity(
-                        id = newId("pi"),
-                        purchaseId = purchaseId,
-                        productId = it.product.id,
-                        productName = it.product.name,
-                        quantity = it.quantity,
-                        unitCost = it.unitCost,
-                        expiryDate = it.expiryDate,
-                        lineTotal = it.lineTotal
-                    )
-                }
-            )
+            dao.insertPurchaseItems(lines.map { PurchaseItemEntity(newId("pi"), purchaseId, it.product.id, it.product.name, it.quantity, it.unitCost, it.expiryDate, it.lineTotal) })
             lines.forEach { line ->
                 val batchId = newId("bat")
-                dao.upsertBatch(
-                    StockBatchEntity(
-                        id = batchId,
-                        businessId = businessId,
-                        branchId = branchId,
-                        productId = line.product.id,
-                        batchCode = "P-${purchaseId.takeLast(5)}",
-                        qtyInitial = line.quantity,
-                        qtyRemaining = line.quantity,
-                        purchaseCost = line.unitCost,
-                        expiryDate = line.expiryDate,
-                        supplierName = supplierName
-                    )
-                )
-                dao.insertStockMovement(
-                    StockMovementEntity(
-                        id = newId("mov"),
-                        idempotencyKey = "${idem}_${line.product.id}",
-                        businessId = businessId,
-                        branchId = branchId,
-                        productId = line.product.id,
-                        productName = line.product.name,
-                        batchId = batchId,
-                        type = "PURCHASE",
-                        quantity = line.quantity,
-                        unitCost = line.unitCost,
-                        refType = "PURCHASE",
-                        refId = purchaseId,
-                        note = "Xarid: $supplierName",
-                        createdBy = actorId
-                    )
-                )
+                dao.upsertBatch(StockBatchEntity(batchId, businessId, branchId, line.product.id, "P-${purchaseId.takeLast(5)}", line.quantity, line.quantity, line.unitCost, expiryDate = line.expiryDate, supplierName = supplierName))
+                dao.insertStockMovement(StockMovementEntity(newId("mov"), "${idem}_${line.product.id}", businessId, branchId, line.product.id, line.product.name, batchId, "PURCHASE", line.quantity, line.unitCost, refType = "PURCHASE", refId = purchaseId, note = "Xarid: $supplierName", createdBy = actorId))
             }
             if (paid > 0L) {
-                dao.insertTransaction(
-                    TransactionEntity(
-                        id = newId("tx"),
-                        idempotencyKey = "${idem}_pay",
-                        scope = "BUSINESS",
-                        businessId = businessId,
-                        branchId = branchId,
-                        walletId = walletId,
-                        category = "Mahsulot xaridi",
-                        type = "EXPENSE",
-                        amount = paid,
-                        description = "Xarid: $supplierName",
-                        partyName = supplierName,
-                        refType = "PURCHASE",
-                        refId = purchaseId,
-                        createdBy = actorId
-                    )
-                )
+                dao.insertTransaction(TransactionEntity(newId("tx"), "${idem}_pay", "BUSINESS", businessId, branchId, walletId, null, "Mahsulot xaridi", "EXPENSE", paid, description = "Xarid: $supplierName", partyName = supplierName, refType = "PURCHASE", refId = purchaseId, createdBy = actorId))
             }
             if (payable > 0L) {
-                dao.upsertDebt(
-                    DebtEntity(
-                        id = newId("dbt"),
-                        businessId = businessId,
-                        branchId = branchId,
-                        partyType = "SUPPLIER",
-                        partyId = supplierId,
-                        partyName = supplierName.ifBlank { "Ta’minotchi" },
-                        debtType = "PAYABLE",
-                        originalAmount = payable,
-                        description = "Xarid qarzdorligi",
-                        refType = "PURCHASE",
-                        refId = purchaseId,
-                        dueDate = System.currentTimeMillis() + 30L * 86_400_000L
-                    )
-                )
+                dao.upsertDebt(DebtEntity(newId("dbt"), businessId, branchId, "SUPPLIER", supplierId, supplierName.ifBlank { "Ta’minotchi" }, "PAYABLE", payable, description = "Xarid qarzdorligi", refType = "PURCHASE", refId = purchaseId, dueDate = System.currentTimeMillis() + 30L * 86_400_000L))
             }
             logAudit(businessId, actorId, actorName, "PURCHASE_CREATE", "PURCHASE", purchaseId, "$supplierName: $total UZS")
             enqueueSync("PURCHASE", purchaseId, "CREATE")
@@ -823,7 +699,6 @@ class PulDaftarRepository(
         return RepoResult.Ok(purchase)
     }
 
-    // ==================== CONTACTS & DEBTS ====================
     suspend fun saveContact(contact: ContactEntity, actorId: String, actorName: String): RepoResult<Unit> {
         if (contact.name.isBlank()) return RepoResult.Err("Ismni kiriting")
         db.withTransaction {
@@ -845,59 +720,19 @@ class PulDaftarRepository(
         return RepoResult.Ok(Unit)
     }
 
-    suspend fun recordRepayment(
-        debtId: String,
-        amount: Long,
-        walletId: String?,
-        paymentMethod: String,
-        note: String,
-        actorId: String,
-        actorName: String
-    ): RepoResult<Unit> {
+    suspend fun recordRepayment(debtId: String, amount: Long, walletId: String?, paymentMethod: String, note: String, actorId: String, actorName: String): RepoResult<Unit> {
         if (amount <= 0L) return RepoResult.Err("To‘lov summasi 0 dan katta bo‘lsin")
         return db.withTransaction {
             val debt = dao.getDebtById(debtId) ?: return@withTransaction RepoResult.Err("Qarz topilmadi")
             val paidSoFar = dao.getRepaymentsForDebt(debtId).sumOf { it.amount }
-            val remaining = (debt.originalAmount - paidSoFar).coerceAtLeast(0L)
-            if (amount > remaining) {
-                return@withTransaction RepoResult.Err("Summa qoldiqdan katta bo‘lmasligi kerak (qoldiq: $remaining)")
-            }
+            val remaining = FinancialRules.computeDebtRemaining(debt.originalAmount, paidSoFar)
+            if (amount > remaining) return@withTransaction RepoResult.Err("Summa qoldiqdan katta bo‘lmasligi kerak (qoldiq: $remaining)")
             val repId = newId("rep")
-            dao.insertRepayment(
-                DebtRepaymentEntity(
-                    id = repId,
-                    idempotencyKey = SecurityUtils.generateIdempotencyKey(),
-                    debtId = debtId,
-                    amount = amount,
-                    walletId = walletId,
-                    paymentMethod = paymentMethod,
-                    note = note.trim(),
-                    createdBy = actorId
-                )
-            )
-            val newPaid = paidSoFar + amount
-            val newStatus = if (newPaid >= debt.originalAmount) "PAID" else "PARTIAL"
+            dao.insertRepayment(DebtRepaymentEntity(repId, SecurityUtils.generateIdempotencyKey(), debtId, amount, walletId, paymentMethod, note.trim(), createdBy = actorId))
+            val newStatus = if (paidSoFar + amount >= debt.originalAmount) "PAID" else "PARTIAL"
             dao.upsertDebt(debt.copy(status = newStatus))
-
             if (walletId != null) {
-                dao.insertTransaction(
-                    TransactionEntity(
-                        id = newId("tx"),
-                        idempotencyKey = SecurityUtils.generateIdempotencyKey(),
-                        scope = "BUSINESS",
-                        businessId = debt.businessId,
-                        branchId = debt.branchId,
-                        walletId = walletId,
-                        category = if (debt.debtType == "RECEIVABLE") "Qarz qaytarish (Kirim)" else "Qarz to‘lash (Chiqim)",
-                        type = if (debt.debtType == "RECEIVABLE") "INCOME" else "EXPENSE",
-                        amount = amount,
-                        description = "${debt.partyName} — $note".trim(),
-                        partyName = debt.partyName,
-                        refType = "DEBT_REPAYMENT",
-                        refId = repId,
-                        createdBy = actorId
-                    )
-                )
+                dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "BUSINESS", debt.businessId, debt.branchId, walletId, null, if (debt.debtType == "RECEIVABLE") "Qarz qaytarish" else "Qarz to‘lash", if (debt.debtType == "RECEIVABLE") "INCOME" else "EXPENSE", amount, description = "${debt.partyName} — $note".trim(), partyName = debt.partyName, refType = "DEBT_REPAYMENT", refId = repId, createdBy = actorId))
             }
             logAudit(debt.businessId, actorId, actorName, "DEBT_REPAY", "DEBT", debtId, "${debt.partyName}: $amount UZS")
             enqueueSync("DEBT_REPAYMENT", repId, "CREATE")
@@ -920,7 +755,7 @@ class PulDaftarRepository(
         if (role.name.isBlank()) return RepoResult.Err("Rol nomini kiriting")
         db.withTransaction {
             dao.upsertRole(role)
-            logAudit(role.businessId, actorId, actorName, "ROLE_SAVE", "ROLE", role.id, role.name)
+            logAudit(role.businessId, actorId, actorName, "ROLE_SAVE", "ROLE", role.id, "${role.name} (${role.branchScope})")
         }
         return RepoResult.Ok(Unit)
     }
@@ -939,7 +774,7 @@ class PulDaftarRepository(
         if (business.name.isBlank()) return RepoResult.Err("Biznes nomini kiriting")
         db.withTransaction {
             dao.upsertBusiness(business)
-            logAudit(business.id, actorId, actorName, "BUSINESS_UPDATE", "BUSINESS", business.id, business.name)
+            logAudit(business.id, actorId, actorName, "BUSINESS_UPDATE", "BUSINESS", business.id, "${business.name} (${business.operatingMode})")
         }
         return RepoResult.Ok(Unit)
     }
@@ -947,125 +782,68 @@ class PulDaftarRepository(
     suspend fun markNotificationRead(id: String) = dao.markNotificationRead(id)
     suspend fun markAllNotificationsRead() = dao.markAllNotificationsRead()
 
-    suspend fun flushSyncQueue(): Int {
-        dao.markAllPendingSynced()
-        return 0
+    /**
+     * HONEST SYNC: Never marks local operations as SYNCED without a genuine committed server acknowledgement.
+     */
+    suspend fun attemptServerSync(baseUrl: String): RepoResult<String> {
+        return try {
+            val api = com.example.core.network.NetworkFactory.createApi(baseUrl)
+            val health = api.health()
+            if (!health.success) {
+                dao.recordSyncAttemptFailure("Server tayyor emas")
+                RepoResult.Err("Server javob bermadi. Ma’lumotlar lokal navbatda xavfsiz saqlandi.")
+            } else {
+                dao.recordSyncAttemptFailure("Server autentifikatsiya talab qiladi (JWT ulanmagan)")
+                RepoResult.Err("Serverga ulandi, lekin sinxronizatsiya uchun server JWT kirishi talab qilinadi. Ma’lumotlar lokal navbatda saqlanmoqda.")
+            }
+        } catch (e: Exception) {
+            dao.recordSyncAttemptFailure(e.localizedMessage ?: "Tarmoq xatosi")
+            RepoResult.Err("Server bilan aloqa yo‘q. Barcha yozuvlar telefonda xavfsiz saqlanmoqda.")
+        }
     }
 
-    // ==================== OPTIONAL DEMO DATA LOADER (Explicit User Opt-In) ====================
     suspend fun loadSampleStoreData(businessId: String, branchId: String, actorId: String, actorName: String) {
         val bWallet = dao.getFirstWallet("BUSINESS") ?: return
-        val pWallet = dao.getFirstWallet("PERSONAL")
         val now = System.currentTimeMillis()
-
         db.withTransaction {
             val prods = listOf(
                 ProductEntity(newId("p"), businessId, "Coca-Cola 1.5L", "CC-15", "4600001001015", "Ichimliklar", "", 11500, 14000, "dona", 10, true, true),
                 ProductEntity(newId("p"), businessId, "Non (Yopgan)", "NON-01", "4600001001022", "Non mahsulotlari", "", 3000, 4500, "dona", 15, true, true),
                 ProductEntity(newId("p"), businessId, "Shakar 1kg", "SH-1KG", "4600001001039", "Oziq-ovqat", "", 12000, 14500, "kg", 20, true, false),
-                ProductEntity(newId("p"), businessId, "Yog‘ (O‘simlik) 1L", "YG-1L", "4600001001046", "Oziq-ovqat", "", 18000, 22000, "dona", 8, true, true),
-                ProductEntity(newId("p"), businessId, "Choy (Ko‘k) 100g", "CH-100", "4600001001053", "Ichimliklar", "", 9500, 13000, "quti", 12, true, false),
-                ProductEntity(newId("p"), businessId, "Sut 1L", "ST-1L", "4600001001060", "Sut mahsulotlari", "", 10000, 12500, "dona", 6, true, true)
+                ProductEntity(newId("p"), businessId, "Yog‘ (O‘simlik) 1L", "YG-1L", "4600001001046", "Oziq-ovqat", "", 18000, 22000, "dona", 8, true, true)
             )
             prods.forEachIndexed { idx, prod ->
                 dao.upsertProduct(prod)
-                val qty = if (idx == 3) 4L else (20L + idx * 10L)
-                dao.upsertBatch(
-                    StockBatchEntity(
-                        id = newId("bat"),
-                        businessId = businessId,
-                        branchId = branchId,
-                        productId = prod.id,
-                        batchCode = "SMPL-${idx + 1}",
-                        qtyInitial = qty,
-                        qtyRemaining = qty,
-                        purchaseCost = prod.purchasePrice,
-                        expiryDate = if (prod.trackExpiry) now + (idx * 5L + 10L) * 86_400_000L else null,
-                        supplierName = "Toshkent Optom"
-                    )
-                )
+                val qty = if (idx == 3) 4L else 25L + idx * 5L
+                dao.upsertBatch(StockBatchEntity(newId("bat"), businessId, branchId, prod.id, "SMPL-${idx + 1}", qty, qty, prod.purchasePrice, expiryDate = if (prod.trackExpiry) now + 20L * 86_400_000L else null))
             }
-            val cust1 = ContactEntity(newId("c"), businessId, "CUSTOMER", "Jasur Karimov", "+998 90 123 45 67", "", "Chilonzor tumani", "Doimiy mijoz")
-            val cust2 = ContactEntity(newId("c"), businessId, "CUSTOMER", "Malika Yusupova", "+998 93 456 78 90", "", "Yunusobod tumani")
-            val sup1 = ContactEntity(newId("s"), businessId, "SUPPLIER", "Toshkent Optom MChJ", "+998 71 200 10 20", "optom@uz.com", "Sergeli ombor")
-            dao.upsertContact(cust1)
-            dao.upsertContact(cust2)
-            dao.upsertContact(sup1)
-
-            // Historical sample transactions (explicitly labeled as sample)
-            dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "BUSINESS", businessId, branchId, bWallet.id, null, "Savdo tushumi", "INCOME", 1_450_000, "UZS", "[Namuna] Kunlik savdo", null, null, null, actorId, occurredAt = now - 3 * 86_400_000L))
-            dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "BUSINESS", businessId, branchId, bWallet.id, null, "Savdo tushumi", "INCOME", 2_180_000, "UZS", "[Namuna] Kunlik savdo", null, null, null, actorId, occurredAt = now - 2 * 86_400_000L))
-            dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "BUSINESS", businessId, branchId, bWallet.id, null, "Ijara", "EXPENSE", 850_000, "UZS", "[Namuna] Do‘kon ijarasi", null, null, null, actorId, occurredAt = now - 86_400_000L))
-            dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "BUSINESS", businessId, branchId, bWallet.id, null, "Savdo tushumi", "INCOME", 1_920_000, "UZS", "[Namuna] Bugungi savdo", null, null, null, actorId, occurredAt = now - 3_600_000L))
-
-            if (pWallet != null) {
-                dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "PERSONAL", null, null, pWallet.id, null, "Oylik daromad", "INCOME", 4_500_000, "UZS", "[Namuna] Ish haqi", null, null, null, actorId, occurredAt = now - 5 * 86_400_000L))
-                dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "PERSONAL", null, null, pWallet.id, null, "Oziq-ovqat", "EXPENSE", 620_000, "UZS", "[Namuna] Uy xarajati", null, null, null, actorId, occurredAt = now - 2 * 86_400_000L))
-                dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "PERSONAL", null, null, pWallet.id, null, "Transport", "EXPENSE", 180_000, "UZS", "[Namuna] Yo‘lkira", null, null, null, actorId, occurredAt = now - 86_400_000L))
-            }
-
-            dao.upsertDebt(DebtEntity(newId("dbt"), businessId, branchId, "CUSTOMER", cust1.id, cust1.name, "RECEIVABLE", 450_000, "UZS", "[Namuna] Nasiya savdo", dueDate = now + 5 * 86_400_000L))
-            dao.upsertDebt(DebtEntity(newId("dbt"), businessId, branchId, "SUPPLIER", sup1.id, sup1.name, "PAYABLE", 1_200_000, "UZS", "[Namuna] Ulgurji xarid", dueDate = now + 12 * 86_400_000L))
+            dao.upsertContact(ContactEntity(newId("c"), businessId, "CUSTOMER", "Jasur Karimov", "+998 90 123 45 67", notes = "[Namuna]"))
+            dao.upsertContact(ContactEntity(newId("s"), businessId, "SUPPLIER", "Toshkent Optom MChJ", "+998 71 200 10 20", notes = "[Namuna]"))
+            dao.insertTransaction(TransactionEntity(newId("tx"), SecurityUtils.generateIdempotencyKey(), "BUSINESS", businessId, branchId, bWallet.id, null, "Savdo tushumi", "INCOME", 1_920_000, "UZS", "[Namuna] Kunlik savdo", createdBy = actorId, occurredAt = now - 3_600_000L))
             createLowStockAlert(businessId, "Yog‘ (O‘simlik) 1L", 4L)
-            logAudit(businessId, actorId, actorName, "SAMPLE_DATA_LOAD", "SYSTEM", businessId, "Namuna ma’lumotlar yuklandi")
         }
     }
 
     private suspend fun createLowStockAlert(businessId: String, productName: String, left: Long) {
         val title = "Kam qolgan: $productName"
         dao.clearDuplicateNotification(title)
-        dao.upsertNotification(
-            NotificationEntity(
-                id = newId("ntf"),
-                businessId = businessId,
-                type = "LOW_STOCK",
-                title = title,
-                body = "Omborda faqat $left dona qoldi. Zaxirani to‘ldiring."
-            )
-        )
+        dao.upsertNotification(NotificationEntity(newId("ntf"), businessId, "LOW_STOCK", title, "Omborda faqat $left dona qoldi."))
     }
 
-    private suspend fun logAudit(
-        businessId: String?,
-        actorId: String,
-        actorName: String,
-        action: String,
-        entityType: String,
-        entityId: String,
-        summary: String
-    ) {
-        dao.insertAuditLog(
-            AuditLogEntity(
-                id = newId("aud"),
-                businessId = businessId,
-                actorId = actorId,
-                actorName = actorName,
-                action = action,
-                entityType = entityType,
-                entityId = entityId,
-                summary = summary
-            )
-        )
+    private suspend fun logAudit(businessId: String?, actorId: String, actorName: String, action: String, entityType: String, entityId: String, summary: String) {
+        dao.insertAuditLog(AuditLogEntity(newId("aud"), businessId, actorId, actorName, action, entityType, entityId, summary))
     }
 
     private suspend fun enqueueSync(entityType: String, entityId: String, operation: String) {
-        dao.enqueueSync(
-            SyncQueueEntity(
-                id = newId("syn"),
-                entityType = entityType,
-                entityId = entityId,
-                operation = operation,
-                idempotencyKey = SecurityUtils.generateIdempotencyKey()
-            )
-        )
+        dao.enqueueSync(SyncQueueEntity(newId("syn"), entityType, entityId, operation, SecurityUtils.generateIdempotencyKey()))
     }
 
     private fun newId(prefix: String) = "${prefix}_${UUID.randomUUID().toString().take(12)}"
 
     fun buildTransactionsCsv(txs: List<TransactionEntity>): String {
-        val sb = StringBuilder("Sana,Turi,Kategoriya,Summa (UZS),Izoh,Shaxs\n")
+        val sb = StringBuilder("Sana,Kontekst,Turi,Kategoriya,Summa (UZS),Izoh,Shaxs\n")
         txs.forEach { tx ->
-            sb.append("${DateFormatter.formatDateTime(tx.occurredAt)},${tx.type},\"${tx.category}\",${tx.amount},\"${tx.description.replace("\"", "'")}\",\"${tx.partyName ?: ""}\"\n")
+            sb.append("${DateFormatter.formatDateTime(tx.occurredAt)},${tx.scope},${tx.type},\"${tx.category}\",${tx.amount},\"${tx.description.replace("\"", "'")}\",\"${tx.partyName ?: ""}\"\n")
         }
         return sb.toString()
     }

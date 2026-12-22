@@ -42,6 +42,13 @@ data class BusinessEntity(
     val address: String = "",
     val currency: String = "UZS",
     val timeZone: String = "Asia/Tashkent",
+    val operatingMode: String = "RETAIL_POS", // SIMPLE_ACCOUNTING / RETAIL_POS / SERVICE_BUSINESS
+    val posEnabled: Boolean = true,
+    val inventoryEnabled: Boolean = true,
+    val servicesEnabled: Boolean = false,
+    val debtsEnabled: Boolean = true,
+    val employeesEnabled: Boolean = true,
+    val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -65,10 +72,12 @@ data class WalletEntity(
     val businessId: String? = null,
     val branchId: String? = null,
     val name: String,
-    val type: String, // CASH / BANK / CARD / OTHER
+    val type: String, // CASH / BANK / CARD / EWALLET / OTHER
     val currency: String = "UZS",
     val openingBalance: Long = 0L,
+    val description: String = "",
     val isActive: Boolean = true,
+    val isArchived: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -90,7 +99,7 @@ data class TransactionEntity(
     val currency: String = "UZS",
     val description: String = "",
     val partyName: String? = null,
-    val refType: String? = null, // SALE / PURCHASE / DEBT_REPAYMENT
+    val refType: String? = null, // SALE / PURCHASE / DEBT_REPAYMENT / SAVINGS / RECURRING / SERVICE
     val refId: String? = null,
     val createdBy: String = "",
     val status: String = "COMPLETED", // COMPLETED / VOIDED
@@ -98,6 +107,98 @@ data class TransactionEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val syncState: String = "PENDING"
 )
+
+// ==================== NEW PHASE 1 — PERSONAL FINANCE ENTITIES ====================
+
+@Entity(tableName = "personal_budgets", indices = [Index("ownerId"), Index("periodMonth")])
+data class BudgetEntity(
+    @PrimaryKey val id: String,
+    val ownerId: String,
+    val name: String,
+    val categoryName: String? = null, // null = overall monthly budget
+    val limitAmount: Long,
+    val periodMonth: String, // YYYY-MM
+    val currency: String = "UZS",
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "savings_goals", indices = [Index("ownerId")])
+data class SavingsGoalEntity(
+    @PrimaryKey val id: String,
+    val ownerId: String,
+    val name: String,
+    val targetAmount: Long,
+    val targetDate: Long? = null,
+    val currency: String = "UZS",
+    val status: String = "ACTIVE", // ACTIVE / COMPLETED / ARCHIVED
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "savings_contributions",
+    indices = [Index("idempotencyKey", unique = true), Index("goalId"), Index("ownerId")]
+)
+data class SavingsContributionEntity(
+    @PrimaryKey val id: String,
+    val idempotencyKey: String,
+    val ownerId: String,
+    val goalId: String,
+    val walletId: String,
+    val type: String, // DEPOSIT / WITHDRAW
+    val amount: Long,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "recurring_transactions", indices = [Index("ownerId")])
+data class RecurringTransactionEntity(
+    @PrimaryKey val id: String,
+    val ownerId: String,
+    val scope: String = "PERSONAL",
+    val businessId: String? = null,
+    val walletId: String,
+    val type: String, // INCOME / EXPENSE
+    val category: String,
+    val amount: Long,
+    val description: String = "",
+    val frequency: String = "MONTHLY", // DAILY / WEEKLY / MONTHLY / YEARLY
+    val nextRunAt: Long,
+    val lastRunPeriodKey: String? = null,
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "custom_categories", indices = [Index("ownerId"), Index("scope")])
+data class CustomCategoryEntity(
+    @PrimaryKey val id: String,
+    val ownerId: String,
+    val scope: String = "PERSONAL",
+    val businessId: String? = null,
+    val type: String, // INCOME / EXPENSE
+    val name: String,
+    val iconKey: String = "category",
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+// ==================== PHASE 2 — SERVICE BUSINESS ENTITY ====================
+
+@Entity(tableName = "service_items", indices = [Index("businessId")])
+data class ServiceItemEntity(
+    @PrimaryKey val id: String,
+    val businessId: String,
+    val name: String,
+    val category: String = "Xizmatlar",
+    val price: Long,
+    val durationMinutes: Int = 30,
+    val description: String = "",
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+// ==================== EXISTING BUSINESS ENTITIES ====================
 
 @Entity(tableName = "products", indices = [Index("businessId"), Index("barcode")])
 data class ProductEntity(
@@ -146,7 +247,7 @@ data class StockMovementEntity(
     val productName: String,
     val batchId: String? = null,
     val type: String, // IN / OUT / ADJUST / PURCHASE / SALE / RETURN
-    val quantity: Long, // positive magnitude
+    val quantity: Long,
     val unitCost: Long = 0L,
     val refType: String? = null,
     val refId: String? = null,
@@ -172,8 +273,8 @@ data class SaleEntity(
     val totalAmount: Long,
     val paidAmount: Long,
     val remainingDebt: Long = 0L,
-    val paymentMethod: String, // CASH / CARD / SPLIT / CREDIT
-    val status: String = "COMPLETED", // COMPLETED / REFUNDED
+    val paymentMethod: String,
+    val status: String = "COMPLETED",
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val syncState: String = "PENDING"
@@ -206,7 +307,7 @@ data class PurchaseEntity(
     val totalAmount: Long,
     val paidAmount: Long,
     val remainingPayable: Long = 0L,
-    val status: String, // PAID / PARTIAL / UNPAID
+    val status: String,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val syncState: String = "PENDING"
@@ -243,7 +344,7 @@ data class DebtEntity(
     @PrimaryKey val id: String,
     val businessId: String,
     val branchId: String,
-    val partyType: String, // CUSTOMER / SUPPLIER / OTHER
+    val partyType: String,
     val partyId: String? = null,
     val partyName: String,
     val debtType: String, // RECEIVABLE / PAYABLE
@@ -253,7 +354,7 @@ data class DebtEntity(
     val refType: String? = null,
     val refId: String? = null,
     val dueDate: Long,
-    val status: String = "OPEN", // OPEN / PARTIAL / PAID / OVERDUE
+    val status: String = "OPEN",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -277,7 +378,12 @@ data class RoleEntity(
     val roleKey: String,
     val name: String,
     val permissionsCsv: String,
-    val isSystem: Boolean = false
+    val isSystem: Boolean = false,
+    val description: String = "",
+    val branchScope: String = "ASSIGNED", // ALL / ASSIGNED / SINGLE
+    val dataVisibility: String = "OWN_BRANCH", // ALL / OWN_BRANCH / OWN_RECORDS
+    val approvalLimit: Long = 0L,
+    val isActive: Boolean = true
 )
 
 @Entity(tableName = "employees", indices = [Index("businessId")])
@@ -290,8 +396,10 @@ data class EmployeeEntity(
     val email: String = "",
     val roleKey: String,
     val roleName: String,
-    val status: String = "ACTIVE", // ACTIVE / INVITED / SUSPENDED
+    val status: String = "INVITED", // DRAFT / INVITED / ACTIVE / SUSPENDED / REMOVED
     val inviteCode: String = "",
+    val employeeCode: String = "",
+    val assignedBranchIdsCsv: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -299,7 +407,7 @@ data class EmployeeEntity(
 data class NotificationEntity(
     @PrimaryKey val id: String,
     val businessId: String? = null,
-    val type: String, // LOW_STOCK / EXPIRY / DEBT_DUE / INVITE / SECURITY / SYSTEM
+    val type: String,
     val title: String,
     val body: String,
     val isRead: Boolean = false,
@@ -327,7 +435,7 @@ data class SyncQueueEntity(
     val operation: String,
     val idempotencyKey: String,
     val attempts: Int = 0,
-    val status: String = "PENDING", // PENDING / SYNCED / FAILED
+    val status: String = "PENDING",
     val lastError: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )

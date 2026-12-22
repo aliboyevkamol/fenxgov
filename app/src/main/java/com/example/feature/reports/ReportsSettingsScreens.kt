@@ -410,10 +410,22 @@ fun BackupRestoreScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Unit
         PulDaftarTopBar("Zaxira va sinxronizatsiya", "${state.pendingSyncCount} ta kutilmoqda", onBack)
         Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PulDaftarCard {
-                DetailRow("Jami sinxron yozuvlar", "${state.syncQueue.size}")
-                DetailRow("Kutilayotgan", "${state.pendingSyncCount}")
+                StatusBadge(
+                    if (state.pendingSyncCount > 0) "Lokal navbatda ${state.pendingSyncCount} ta amal — server tasdig‘ini kutmoqda"
+                    else "Barcha amallar lokal saqlangan",
+                    if (state.pendingSyncCount > 0) BadgeTone.WARNING else BadgeTone.INFO
+                )
                 Spacer(Modifier.height(10.dp))
-                PulDaftarTextField(apiUrl, { apiUrl = it }, "Go Backend API URL (/api/v1/)")
+                DetailRow("Jami sinxron yozuvlar", "${state.syncQueue.size}")
+                DetailRow("Kutilayotgan (PENDING)", "${state.pendingSyncCount}")
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Server haqiqiy tasdiq (ACK) qaytarmaguncha hech bir yozuv sinxronlangan deb belgilanmaydi.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SecondaryText
+                )
+                Spacer(Modifier.height(10.dp))
+                PulDaftarTextField(apiUrl, { apiUrl = it }, "Backend API manzili (/api/v1/)")
                 Spacer(Modifier.height(10.dp))
                 SecondaryButton("URL saqlash", onClick = { vm.setBackendUrl(apiUrl) })
                 Spacer(Modifier.height(8.dp))

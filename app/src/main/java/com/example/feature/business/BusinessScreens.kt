@@ -60,12 +60,20 @@ fun BusinessDashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(state.activeBusiness?.name ?: "PulDaftar Biznes", style = MaterialTheme.typography.titleLarge, color = MainText, maxLines = 1)
-                    AssistChip(
-                        onClick = { onNavigate(Routes.BRANCH_SWITCHER) },
-                        label = { Text(state.activeBranch?.name ?: "Asosiy filial", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Outlined.Store, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AssistChip(
+                            onClick = { onNavigate(Routes.BIZ_SWITCHER) },
+                            label = { Text(if (state.businesses.size > 1) "${state.businesses.size} biznes" else "Bizneslar", style = MaterialTheme.typography.labelSmall) },
+                            leadingIcon = { Icon(Icons.Outlined.Business, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                        AssistChip(
+                            onClick = { onNavigate(Routes.BRANCH_SWITCHER) },
+                            label = { Text(state.activeBranch?.name ?: "Asosiy", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            leadingIcon = { Icon(Icons.Outlined.Store, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
                 }
                 Row {
                     IconButton(onClick = { vm.runManualSync() }) {
@@ -134,11 +142,22 @@ fun BusinessDashboardScreen(
                 }
             }
         }
-        // Quick Actions Grid
+        // Quick Actions Grid (adaptive to Business operating mode)
         item {
+            val biz = state.activeBusiness
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                QuickActionTile(Icons.Filled.PointOfSale, "Kassa", { onNavigate(Routes.POS_MAIN) }, PrimaryBlue, SecondarySurface, Modifier.weight(1f))
-                QuickActionTile(Icons.Filled.AddShoppingCart, "Xarid", { onNavigate(Routes.PURCHASE_NEW) }, DarkBlue, SecondarySurface, Modifier.weight(1f))
+                if (biz?.posEnabled != false) {
+                    QuickActionTile(Icons.Filled.PointOfSale, "Kassa", { onNavigate(Routes.POS_MAIN) }, PrimaryBlue, SecondarySurface, Modifier.weight(1f))
+                } else if (biz.servicesEnabled) {
+                    QuickActionTile(Icons.Filled.DesignServices, "Xizmatlar", { onNavigate(Routes.SERVICES_LIST) }, PrimaryBlue, SecondarySurface, Modifier.weight(1f))
+                } else {
+                    QuickActionTile(Icons.Filled.AddCircle, "Kirim", { onNavigate(Routes.BIZ_ADD_INCOME) }, SuccessGreen, SuccessSoft, Modifier.weight(1f))
+                }
+                if (biz?.inventoryEnabled != false) {
+                    QuickActionTile(Icons.Filled.AddShoppingCart, "Xarid", { onNavigate(Routes.PURCHASE_NEW) }, DarkBlue, SecondarySurface, Modifier.weight(1f))
+                } else {
+                    QuickActionTile(Icons.Filled.Assessment, "Hisobot", { onNavigate(Routes.REPORTS_DASHBOARD) }, DarkBlue, SecondarySurface, Modifier.weight(1f))
+                }
                 QuickActionTile(Icons.Filled.RemoveCircle, "Chiqim", { onNavigate(Routes.BIZ_ADD_EXPENSE) }, ErrorRed, ErrorSoft, Modifier.weight(1f))
                 QuickActionTile(Icons.Filled.GridView, "Barchasi", { onNavigate(Routes.BIZ_QUICK_ACTIONS) }, SuccessGreen, SuccessSoft, Modifier.weight(1f))
             }
@@ -430,16 +449,28 @@ fun NotificationsScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Unit
 // Business More Hub (Bottom Nav Tab 5)
 @Composable
 fun BusinessMoreScreen(state: AppUiState, onNavigate: (String) -> Unit) {
-    val itemsList = listOf(
-        Triple("Mijozlar", "Baza va xarid tarixi", Routes.CUSTOMERS_DASHBOARD to Icons.Outlined.People),
-        Triple("Ta’minotchilar", "Hamkorlar va to‘lovlar", Routes.SUPPLIERS_DASHBOARD to Icons.Outlined.LocalShipping),
-        Triple("Qarzlar", "Olinadigan va beriladigan", Routes.DEBTS_DASHBOARD to Icons.Outlined.RequestQuote),
-        Triple("Xodimlar va rollar", "Ruxsatlar (RBAC)", Routes.EMP_DASHBOARD to Icons.Outlined.Badge),
-        Triple("Filiallar va biznes", state.activeBranch?.name ?: "Filiallar", Routes.BRANCHES_DASHBOARD to Icons.Outlined.Store),
-        Triple("Hisobotlar va eksport", "Moliyaviy, P&L, CSV", Routes.REPORTS_DASHBOARD to Icons.Outlined.Assessment),
-        Triple("Savdo tarixi", "${state.sales.size} ta chek", Routes.SALES_HISTORY to Icons.Outlined.ReceiptLong),
-        Triple("Profil va sozlamalar", "Til, xavfsizlik, sinxron", Routes.PROFILE to Icons.Outlined.Settings)
-    )
+    val biz = state.activeBusiness
+    val itemsList = buildList {
+        if (biz?.servicesEnabled == true) {
+            add(Triple("Xizmatlar katalogi", "${state.services.size} ta xizmat", Routes.SERVICES_LIST to Icons.Outlined.DesignServices))
+        }
+        add(Triple("Biznesni almashtirish", "${state.businesses.size} ta biznes", Routes.BIZ_SWITCHER to Icons.Outlined.SwapHoriz))
+        add(Triple("Yangi biznes yaratish", "Oddiy, savdo yoki xizmat", Routes.BIZ_CREATE to Icons.Outlined.AddBusiness))
+        add(Triple("Mijozlar", "Baza va xarid tarixi", Routes.CUSTOMERS_DASHBOARD to Icons.Outlined.People))
+        add(Triple("Ta’minotchilar", "Hamkorlar va to‘lovlar", Routes.SUPPLIERS_DASHBOARD to Icons.Outlined.LocalShipping))
+        if (biz?.debtsEnabled != false) {
+            add(Triple("Qarzlar", "Olinadigan va beriladigan", Routes.DEBTS_DASHBOARD to Icons.Outlined.RequestQuote))
+        }
+        if (biz?.employeesEnabled != false) {
+            add(Triple("Xodimlar va rollar", "Do‘stona ruxsat boshqaruvi", Routes.EMP_DASHBOARD to Icons.Outlined.Badge))
+        }
+        add(Triple("Filiallar va biznes", state.activeBranch?.name ?: "Filiallar", Routes.BRANCHES_DASHBOARD to Icons.Outlined.Store))
+        add(Triple("Hisobotlar va eksport", "Moliyaviy, P&L, CSV", Routes.REPORTS_DASHBOARD to Icons.Outlined.Assessment))
+        if (biz?.posEnabled != false) {
+            add(Triple("Savdo tarixi", "${state.sales.size} ta chek", Routes.SALES_HISTORY to Icons.Outlined.ReceiptLong))
+        }
+        add(Triple("Profil va sozlamalar", "Til, xavfsizlik, sinxron", Routes.PROFILE to Icons.Outlined.Settings))
+    }
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
         PulDaftarTopBar(title = "Barcha bo‘limlar", subtitle = state.activeBusiness?.name)
         LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

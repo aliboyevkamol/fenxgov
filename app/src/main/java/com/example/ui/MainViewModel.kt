@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.common.AppLanguage
+import com.example.core.common.FinancialRules
+import com.example.core.common.PeriodFilter
 import com.example.core.common.SecurityUtils
 import com.example.core.database.*
 import com.example.core.domain.CartLine
@@ -37,66 +39,168 @@ data class PosState(
 
 data class FilterState(
     val query: String = "",
-    val type: String = "ALL", // ALL / INCOME / EXPENSE / TRANSFER
+    val type: String = "ALL",
     val walletId: String? = null,
-    val dateRangeDays: Int = 365
+    val period: PeriodFilter = PeriodFilter.THIS_MONTH
 )
 
 data class AppUiState(
     val prefs: UserSessionPrefs = UserSessionPrefs(),
     val currentUser: UserEntity? = null,
-    val businesses: List<BusinessEntity> = emptyList(),
-    val branches: List<BranchEntity> = emptyList(),
-    val wallets: List<WalletEntity> = emptyList(),
-    val transactions: List<TransactionEntity> = emptyList(),
-    val products: List<ProductEntity> = emptyList(),
-    val batches: List<StockBatchEntity> = emptyList(),
-    val movements: List<StockMovementEntity> = emptyList(),
-    val sales: List<SaleEntity> = emptyList(),
+    val allBusinessesRaw: List<BusinessEntity> = emptyList(),
+    val allBranchesRaw: List<BranchEntity> = emptyList(),
+    val allWalletsRaw: List<WalletEntity> = emptyList(),
+    val allTransactionsRaw: List<TransactionEntity> = emptyList(),
+    val allBudgetsRaw: List<BudgetEntity> = emptyList(),
+    val allSavingsGoalsRaw: List<SavingsGoalEntity> = emptyList(),
+    val allSavingsContribRaw: List<SavingsContributionEntity> = emptyList(),
+    val allRecurringRaw: List<RecurringTransactionEntity> = emptyList(),
+    val allCategoriesRaw: List<CustomCategoryEntity> = emptyList(),
+    val allServicesRaw: List<ServiceItemEntity> = emptyList(),
+    val allProductsRaw: List<ProductEntity> = emptyList(),
+    val allBatchesRaw: List<StockBatchEntity> = emptyList(),
+    val allMovementsRaw: List<StockMovementEntity> = emptyList(),
+    val allSalesRaw: List<SaleEntity> = emptyList(),
     val saleItems: List<SaleItemEntity> = emptyList(),
-    val purchases: List<PurchaseEntity> = emptyList(),
-    val contacts: List<ContactEntity> = emptyList(),
-    val debts: List<DebtEntity> = emptyList(),
+    val allPurchasesRaw: List<PurchaseEntity> = emptyList(),
+    val allContactsRaw: List<ContactEntity> = emptyList(),
+    val allDebtsRaw: List<DebtEntity> = emptyList(),
     val repayments: List<DebtRepaymentEntity> = emptyList(),
-    val roles: List<RoleEntity> = emptyList(),
-    val employees: List<EmployeeEntity> = emptyList(),
-    val notifications: List<NotificationEntity> = emptyList(),
-    val auditLogs: List<AuditLogEntity> = emptyList(),
+    val allRolesRaw: List<RoleEntity> = emptyList(),
+    val allEmployeesRaw: List<EmployeeEntity> = emptyList(),
+    val allNotificationsRaw: List<NotificationEntity> = emptyList(),
+    val allAuditLogsRaw: List<AuditLogEntity> = emptyList(),
     val syncQueue: List<SyncQueueEntity> = emptyList(),
     val pendingSyncCount: Int = 0,
+    val personalPeriod: PeriodFilter = PeriodFilter.THIS_MONTH,
     val isReady: Boolean = false
 ) {
     val isAuthenticated: Boolean get() = !prefs.userId.isNullOrBlank()
+    private val uid: String? get() = prefs.userId
+
+    // ==================== STRICT USER-LEVEL & BUSINESS-LEVEL DATA ISOLATION ====================
+    val businesses: List<BusinessEntity>
+        get() = allBusinessesRaw.filter { it.ownerId == uid && it.isActive }
+
     val activeBusiness: BusinessEntity?
         get() = businesses.firstOrNull { it.id == prefs.activeBusinessId } ?: businesses.firstOrNull()
-    val activeBranch: BranchEntity?
-        get() = branches.firstOrNull { it.id == prefs.activeBranchId }
-            ?: branches.firstOrNull { it.businessId == activeBusiness?.id }
-            ?: branches.firstOrNull()
 
-    val personalWallets: List<WalletEntity> get() = wallets.filter { it.scope == "PERSONAL" }
-    val businessWallets: List<WalletEntity> get() = wallets.filter { it.scope == "BUSINESS" }
-    val personalTransactions: List<TransactionEntity> get() = transactions.filter { it.scope == "PERSONAL" }
-    val businessTransactions: List<TransactionEntity> get() = transactions.filter { it.scope == "BUSINESS" }
+    private val bid: String? get() = activeBusiness?.id
+
+    val hasBusiness: Boolean get() = businesses.isNotEmpty()
+
+    val branches: List<BranchEntity>
+        get() = if (bid == null) emptyList() else allBranchesRaw.filter { it.businessId == bid }
+
+    val activeBranch: BranchEntity?
+        get() = branches.firstOrNull { it.id == prefs.activeBranchId } ?: branches.firstOrNull()
+
+    val personalWallets: List<WalletEntity>
+        get() = allWalletsRaw.filter { it.scope == "PERSONAL" && it.ownerId == uid && !it.isArchived }
+
+    val businessWallets: List<WalletEntity>
+        get() = if (bid == null) emptyList() else allWalletsRaw.filter { it.scope == "BUSINESS" && it.businessId == bid && !it.isArchived }
+
+    val wallets: List<WalletEntity> get() = personalWallets + businessWallets
+
+    val personalTransactions: List<TransactionEntity>
+        get() = allTransactionsRaw.filter { it.scope == "PERSONAL" && (it.createdBy == uid || personalWallets.any { w -> w.id == it.walletId }) }
+
+    val businessTransactions: List<TransactionEntity>
+        get() = if (bid == null) emptyList() else allTransactionsRaw.filter { it.scope == "BUSINESS" && it.businessId == bid }
+
+    val transactions: List<TransactionEntity>
+        get() = if (prefs.activeMode == "PERSONAL") personalTransactions else businessTransactions
+
+    val budgets: List<BudgetEntity>
+        get() = allBudgetsRaw.filter { it.ownerId == uid }
+
+    val savingsGoals: List<SavingsGoalEntity>
+        get() = allSavingsGoalsRaw.filter { it.ownerId == uid }
+
+    val recurringTransactions: List<RecurringTransactionEntity>
+        get() = allRecurringRaw.filter { it.ownerId == uid && it.scope == "PERSONAL" }
+
+    val customCategories: List<CustomCategoryEntity>
+        get() = allCategoriesRaw.filter { it.ownerId == uid && it.scope == "PERSONAL" }
+
+    val services: List<ServiceItemEntity>
+        get() = if (bid == null) emptyList() else allServicesRaw.filter { it.businessId == bid }
+
+    val products: List<ProductEntity>
+        get() = if (bid == null) emptyList() else allProductsRaw.filter { it.businessId == bid }
+
+    val batches: List<StockBatchEntity>
+        get() = if (bid == null) emptyList() else allBatchesRaw.filter { it.businessId == bid }
+
+    val movements: List<StockMovementEntity>
+        get() = if (bid == null) emptyList() else allMovementsRaw.filter { it.businessId == bid }
+
+    val sales: List<SaleEntity>
+        get() = if (bid == null) emptyList() else allSalesRaw.filter { it.businessId == bid }
+
+    val purchases: List<PurchaseEntity>
+        get() = if (bid == null) emptyList() else allPurchasesRaw.filter { it.businessId == bid }
+
+    val contacts: List<ContactEntity>
+        get() = if (bid == null) emptyList() else allContactsRaw.filter { it.businessId == bid }
 
     val customers: List<ContactEntity> get() = contacts.filter { it.type == "CUSTOMER" }
     val suppliers: List<ContactEntity> get() = contacts.filter { it.type == "SUPPLIER" }
 
-    // Deterministic Ledger Calculations (no cached drifting balance!)
+    val debts: List<DebtEntity>
+        get() = if (bid == null) emptyList() else allDebtsRaw.filter { it.businessId == bid }
+
+    val roles: List<RoleEntity>
+        get() = if (bid == null) emptyList() else allRolesRaw.filter { it.businessId == bid }
+
+    val employees: List<EmployeeEntity>
+        get() = if (bid == null) emptyList() else allEmployeesRaw.filter { it.businessId == bid }
+
+    val notifications: List<NotificationEntity>
+        get() = allNotificationsRaw.filter { it.businessId == null || it.businessId == bid }
+
+    val auditLogs: List<AuditLogEntity>
+        get() = allAuditLogsRaw.filter { it.businessId == null || it.businessId == bid }
+
+    // ==================== DETERMINISTIC LEDGER CALCULATIONS ====================
     fun walletBalance(wallet: WalletEntity): Long {
-        val incoming = transactions.filter {
+        val incoming = allTransactionsRaw.filter {
             (it.walletId == wallet.id && (it.type == "INCOME" || it.type == "OPENING_BALANCE")) ||
                 (it.targetWalletId == wallet.id && it.type == "TRANSFER")
         }.sumOf { it.amount }
-        val outgoing = transactions.filter {
+        val outgoing = allTransactionsRaw.filter {
             it.walletId == wallet.id && (it.type == "EXPENSE" || it.type == "REFUND" || it.type == "TRANSFER")
         }.sumOf { it.amount }
-        return wallet.openingBalance + incoming - outgoing
+        return FinancialRules.computeWalletBalance(wallet.openingBalance, incoming, outgoing)
     }
 
+    val personalPeriodBounds get() = FinancialRules.boundsFor(personalPeriod)
+
+    val personalPeriodTransactions: List<TransactionEntity>
+        get() = personalTransactions.filter { it.occurredAt in personalPeriodBounds.startMillis..personalPeriodBounds.endMillis }
+
     val personalTotalBalance: Long get() = personalWallets.sumOf { walletBalance(it) }
-    val personalIncome: Long get() = personalTransactions.filter { it.type == "INCOME" }.sumOf { it.amount }
-    val personalExpense: Long get() = personalTransactions.filter { it.type == "EXPENSE" }.sumOf { it.amount }
+    val personalIncome: Long get() = personalPeriodTransactions.filter { it.type == "INCOME" && it.refType != "SAVINGS" }.sumOf { it.amount }
+    val personalExpense: Long get() = personalPeriodTransactions.filter { it.type == "EXPENSE" && it.refType != "SAVINGS" }.sumOf { it.amount }
+
+    fun savingsGoalBalance(goalId: String): Long {
+        val contribs = allSavingsContribRaw.filter { it.goalId == goalId && it.ownerId == uid }
+        val dep = contribs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+        val wd = contribs.filter { it.type == "WITHDRAW" }.sumOf { it.amount }
+        return FinancialRules.computeSavingsBalance(dep, wd)
+    }
+
+    val totalSavingsBalance: Long get() = savingsGoals.sumOf { savingsGoalBalance(it.id) }
+
+    fun budgetProgress(budget: BudgetEntity): FinancialRules.BudgetProgress {
+        val spent = personalTransactions.filter { tx ->
+            tx.type == "EXPENSE" && tx.refType != "SAVINGS" &&
+                FinancialRules.monthKeyOf(tx.occurredAt) == budget.periodMonth &&
+                (budget.categoryName == null || tx.category.equals(budget.categoryName, ignoreCase = true))
+        }.sumOf { it.amount }
+        return FinancialRules.computeBudgetProgress(budget.limitAmount, spent)
+    }
 
     val businessCashBalance: Long get() = businessWallets.sumOf { walletBalance(it) }
     val businessTotalIncome: Long get() = businessTransactions.filter { it.type == "INCOME" }.sumOf { it.amount }
@@ -120,7 +224,7 @@ data class AppUiState(
         repayments.filter { it.debtId == debtId }.sumOf { it.amount }
 
     fun debtRemaining(debt: DebtEntity): Long =
-        (debt.originalAmount - debtPaid(debt.id)).coerceAtLeast(0L)
+        FinancialRules.computeDebtRemaining(debt.originalAmount, debtPaid(debt.id))
 
     val totalReceivables: Long
         get() = debts.filter { it.debtType == "RECEIVABLE" }.sumOf { debtRemaining(it) }
@@ -152,10 +256,16 @@ class MainViewModel(
     private val _lastScannedCode = MutableStateFlow("")
     val lastScannedCode: StateFlow<String> = _lastScannedCode.asStateFlow()
 
+    private val _personalPeriod = MutableStateFlow(PeriodFilter.THIS_MONTH)
+
     private val userFlow: Flow<UserEntity?> = repo.sessionPrefs
         .map { it.userId }
         .distinctUntilChanged()
         .flatMapLatest { id -> if (id != null) repo.observeUser(id) else flowOf(null) }
+
+    private val personalExtrasFlow = combine(
+        repo.allBudgets, repo.allSavingsGoals, repo.allSavingsContributions, repo.allRecurring, repo.allCustomCategories
+    ) { b, sg, sc, r, cc -> listOf(b, sg, sc, r, cc) }
 
     val uiState: StateFlow<AppUiState> = combine(
         combine(repo.sessionPrefs, userFlow, repo.businesses, repo.allBranches, repo.allWallets) { p, u, b, br, w ->
@@ -170,54 +280,57 @@ class MainViewModel(
         combine(repo.roles, repo.employees, repo.notifications, repo.auditLogs, repo.syncQueue) { ro, e, n, a, sq ->
             listOf(ro, e, n, a, sq)
         },
-        repo.pendingSyncCount
-    ) { g1, g2, g3, g4, syncCount ->
+        combine(personalExtrasFlow, repo.allServices, repo.pendingSyncCount, _personalPeriod) { px, srv, sc, per ->
+            listOf(px, srv, sc, per)
+        }
+    ) { g1, g2, g3, g4, g5 ->
+        @Suppress("UNCHECKED_CAST")
+        val px = g5[0] as List<Any>
         @Suppress("UNCHECKED_CAST")
         AppUiState(
             prefs = g1[0] as UserSessionPrefs,
             currentUser = g1[1] as UserEntity?,
-            businesses = g1[2] as List<BusinessEntity>,
-            branches = g1[3] as List<BranchEntity>,
-            wallets = g1[4] as List<WalletEntity>,
-            transactions = g2[0] as List<TransactionEntity>,
-            products = g2[1] as List<ProductEntity>,
-            batches = g2[2] as List<StockBatchEntity>,
-            movements = g2[3] as List<StockMovementEntity>,
-            sales = g2[4] as List<SaleEntity>,
+            allBusinessesRaw = g1[2] as List<BusinessEntity>,
+            allBranchesRaw = g1[3] as List<BranchEntity>,
+            allWalletsRaw = g1[4] as List<WalletEntity>,
+            allTransactionsRaw = g2[0] as List<TransactionEntity>,
+            allProductsRaw = g2[1] as List<ProductEntity>,
+            allBatchesRaw = g2[2] as List<StockBatchEntity>,
+            allMovementsRaw = g2[3] as List<StockMovementEntity>,
+            allSalesRaw = g2[4] as List<SaleEntity>,
             saleItems = g3[0] as List<SaleItemEntity>,
-            purchases = g3[1] as List<PurchaseEntity>,
-            contacts = g3[2] as List<ContactEntity>,
-            debts = g3[3] as List<DebtEntity>,
+            allPurchasesRaw = g3[1] as List<PurchaseEntity>,
+            allContactsRaw = g3[2] as List<ContactEntity>,
+            allDebtsRaw = g3[3] as List<DebtEntity>,
             repayments = g3[4] as List<DebtRepaymentEntity>,
-            roles = g4[0] as List<RoleEntity>,
-            employees = g4[1] as List<EmployeeEntity>,
-            notifications = g4[2] as List<NotificationEntity>,
-            auditLogs = g4[3] as List<AuditLogEntity>,
+            allRolesRaw = g4[0] as List<RoleEntity>,
+            allEmployeesRaw = g4[1] as List<EmployeeEntity>,
+            allNotificationsRaw = g4[2] as List<NotificationEntity>,
+            allAuditLogsRaw = g4[3] as List<AuditLogEntity>,
             syncQueue = g4[4] as List<SyncQueueEntity>,
-            pendingSyncCount = syncCount,
+            allBudgetsRaw = px[0] as List<BudgetEntity>,
+            allSavingsGoalsRaw = px[1] as List<SavingsGoalEntity>,
+            allSavingsContribRaw = px[2] as List<SavingsContributionEntity>,
+            allRecurringRaw = px[3] as List<RecurringTransactionEntity>,
+            allCategoriesRaw = px[4] as List<CustomCategoryEntity>,
+            allServicesRaw = g5[1] as List<ServiceItemEntity>,
+            pendingSyncCount = g5[2] as Int,
+            personalPeriod = g5[3] as PeriodFilter,
             isReady = true
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppUiState())
 
-    fun showToast(msg: String) {
-        _toastMessage.value = msg
-    }
-
-    fun consumeToast() {
-        _toastMessage.value = null
-    }
-
+    fun showToast(msg: String) { _toastMessage.value = msg }
+    fun consumeToast() { _toastMessage.value = null }
+    fun setPersonalPeriod(period: PeriodFilter) { _personalPeriod.value = period }
     fun setLastScannedCode(code: String) {
         _lastScannedCode.value = code
         _posState.update { it.copy(lastScannedBarcode = code) }
     }
+    fun updateFilter(transform: (FilterState) -> FilterState) { _filterState.update(transform) }
 
-    fun updateFilter(transform: (FilterState) -> FilterState) {
-        _filterState.update(transform)
-    }
-
-    // ==================== AUTH ACTIONS ====================
-    fun startOtp(target: String, purpose: String, onDone: (String) -> Unit) {
+    // ==================== AUTH ====================
+    fun startOtp(target: String, purpose: String, onDone: (String?) -> Unit) {
         viewModelScope.launch {
             val code = repo.createOtpChallenge(target, purpose)
             _authFlow.value = AuthFlowContext(target, purpose, code)
@@ -235,9 +348,9 @@ class MainViewModel(
         }
     }
 
-    fun register(fullName: String, phone: String, email: String, password: String, businessName: String, onResult: (Boolean, String?) -> Unit) {
+    fun register(fullName: String, phone: String, email: String, password: String, optionalBusinessName: String = "", onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
-            when (val r = repo.registerUser(fullName, phone, email, password, businessName)) {
+            when (val r = repo.registerUser(fullName, phone, email, password, optionalBusinessName)) {
                 is RepoResult.Ok -> onResult(true, null)
                 is RepoResult.Err -> onResult(false, r.message)
             }
@@ -263,55 +376,63 @@ class MainViewModel(
         }
     }
 
-    fun logout() {
-        viewModelScope.launch { repo.logout() }
-    }
+    fun logout() { viewModelScope.launch { repo.logout() } }
 
-    // ==================== MODE, PREFS, SYNC ====================
-    fun setMode(mode: String) {
-        viewModelScope.launch { prefs.setActiveMode(mode) }
-    }
-
-    fun setLanguage(lang: AppLanguage) {
-        viewModelScope.launch { prefs.setLanguage(lang) }
-    }
-
-    fun setDarkTheme(enabled: Boolean) {
-        viewModelScope.launch { prefs.setDarkTheme(enabled) }
-    }
-
+    // ==================== MODE, MULTI-BUSINESS, BRANCH, SYNC ====================
+    fun setMode(mode: String) { viewModelScope.launch { prefs.setActiveMode(mode) } }
+    fun setLanguage(lang: AppLanguage) { viewModelScope.launch { prefs.setLanguage(lang) } }
+    fun setDarkTheme(enabled: Boolean) { viewModelScope.launch { prefs.setDarkTheme(enabled) } }
     fun setActiveBranch(branchId: String) {
+        viewModelScope.launch { prefs.setActiveBranch(branchId); showToast("Filial almashtirildi") }
+    }
+    fun switchBusiness(business: BusinessEntity) {
         viewModelScope.launch {
-            prefs.setActiveBranch(branchId)
-            showToast("Filial almashtirildi")
+            val mainBranch = uiState.value.allBranchesRaw.firstOrNull { it.businessId == business.id }?.id
+            prefs.setActiveBusiness(business.id, mainBranch)
+            prefs.setActiveMode("BUSINESS")
+            showToast("${business.name} tanlandi")
         }
     }
-
+    fun createBusiness(
+        name: String,
+        businessType: String,
+        operatingMode: String,
+        posEnabled: Boolean,
+        inventoryEnabled: Boolean,
+        servicesEnabled: Boolean,
+        debtsEnabled: Boolean,
+        employeesEnabled: Boolean,
+        onDone: (Boolean, String?) -> Unit
+    ) {
+        val user = uiState.value.currentUser ?: return onDone(false, "Foydalanuvchi topilmadi")
+        viewModelScope.launch {
+            when (val r = repo.createBusiness(user, name, businessType, operatingMode, posEnabled, inventoryEnabled, servicesEnabled, debtsEnabled, employeesEnabled)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
     fun setNotificationPrefs(lowStock: Boolean, expiry: Boolean, debtDue: Boolean) {
         viewModelScope.launch { prefs.updateNotificationPrefs(lowStock, expiry, debtDue) }
     }
-
     fun setSecurityPrefs(biometric: Boolean, pin: Boolean) {
         viewModelScope.launch { prefs.updateSecurityPrefs(biometric, pin) }
     }
-
     fun setBackendUrl(url: String) {
-        viewModelScope.launch {
-            prefs.setBackendUrl(url)
-            showToast("Server manzili saqlandi")
-        }
+        viewModelScope.launch { prefs.setBackendUrl(url); showToast("Server manzili saqlandi") }
     }
-
     fun runManualSync() {
+        val url = uiState.value.prefs.backendBaseUrl
         viewModelScope.launch {
-            repo.flushSyncQueue()
-            showToast("Lokal navbat sinxronlashga belgilandi (server bilan ulanganda avtomatik jo‘natiladi)")
+            when (val r = repo.attemptServerSync(url)) {
+                is RepoResult.Ok -> showToast(r.data)
+                is RepoResult.Err -> showToast(r.message)
+            }
         }
     }
-
     fun loadSampleData() {
         val s = uiState.value
-        val bizId = s.activeBusiness?.id ?: return
+        val bizId = s.activeBusiness?.id ?: return showToast("Avval biznes yarating")
         val brId = s.activeBranch?.id ?: return
         val user = s.currentUser ?: return
         viewModelScope.launch {
@@ -320,91 +441,149 @@ class MainViewModel(
         }
     }
 
-    // ==================== POS CART ====================
+    // ==================== PERSONAL BUDGETS, SAVINGS, RECURRING, CATEGORIES ====================
+    fun saveBudget(name: String, categoryName: String?, limitAmount: Long, onDone: (Boolean, String?) -> Unit) {
+        val uid = uiState.value.currentUser?.id ?: return
+        val monthKey = FinancialRules.monthKeyOf(System.currentTimeMillis())
+        viewModelScope.launch {
+            when (val r = repo.saveBudget(uid, name, categoryName, limitAmount, monthKey)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+    fun deleteBudget(id: String) { viewModelScope.launch { repo.deleteBudget(id) } }
+
+    fun createSavingsGoal(name: String, targetAmount: Long, targetDate: Long?, notes: String, onDone: (Boolean, String?) -> Unit) {
+        val uid = uiState.value.currentUser?.id ?: return
+        viewModelScope.launch {
+            when (val r = repo.createSavingsGoal(uid, name, targetAmount, targetDate, notes)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+    fun contributeSavings(goal: SavingsGoalEntity, walletId: String, amount: Long, isDeposit: Boolean, note: String, onDone: (Boolean, String?) -> Unit) {
+        val user = uiState.value.currentUser ?: return
+        viewModelScope.launch {
+            when (val r = repo.contributeToSavings(user.id, user.fullName, goal, walletId, amount, isDeposit, note)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+
+    fun saveRecurring(walletId: String, type: String, category: String, amount: Long, desc: String, freq: String, onDone: (Boolean, String?) -> Unit) {
+        val uid = uiState.value.currentUser?.id ?: return
+        viewModelScope.launch {
+            when (val r = repo.saveRecurringRule(uid, walletId, type, category, amount, desc, freq, System.currentTimeMillis())) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+    fun deleteRecurring(id: String) { viewModelScope.launch { repo.deleteRecurring(id) } }
+    fun runDueRecurringNow() {
+        val rules = uiState.value.recurringTransactions
+        viewModelScope.launch {
+            val count = repo.processDueRecurringTransactions(rules)
+            showToast(if (count > 0) "$count ta takroriy amal bajarildi" else "Bajariladigan takroriy amal yo‘q")
+        }
+    }
+
+    fun addCustomCategory(type: String, name: String, onDone: (Boolean, String?) -> Unit) {
+        val uid = uiState.value.currentUser?.id ?: return
+        viewModelScope.launch {
+            when (val r = repo.addCustomCategory(uid, "PERSONAL", null, type, name)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+
+    fun saveServiceItem(name: String, category: String, price: Long, durationMin: Int, desc: String, onDone: (Boolean, String?) -> Unit) {
+        val bid = uiState.value.activeBusiness?.id ?: return
+        viewModelScope.launch {
+            when (val r = repo.saveService(bid, name, category, price, durationMin, desc)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+
+    // ==================== WALLETS & TRANSACTIONS ====================
+    fun addOrEditWallet(existing: WalletEntity?, scope: String, name: String, type: String, currency: String, opening: Long, description: String = "", onDone: (Boolean, String?) -> Unit) {
+        val s = uiState.value
+        val userId = s.currentUser?.id ?: return
+        viewModelScope.launch {
+            when (val r = repo.addOrUpdateWallet(existing, scope, userId, if (scope == "BUSINESS") s.activeBusiness?.id else null, if (scope == "BUSINESS") s.activeBranch?.id else null, name, type, currency, opening, description)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+    fun addWallet(scope: String, name: String, type: String, currency: String, opening: Long, onDone: (Boolean, String?) -> Unit) =
+        addOrEditWallet(null, scope, name, type, currency, opening, "", onDone)
+
+    fun archiveWallet(walletId: String) {
+        val user = uiState.value.currentUser ?: return
+        viewModelScope.launch { repo.archiveWallet(walletId, user.id, user.fullName); showToast("Hamyon arxivlandi") }
+    }
+
+    fun addTransaction(scope: String, walletId: String, category: String, type: String, amount: Long, description: String, targetWalletId: String? = null, partyName: String? = null, onDone: (Boolean, String?) -> Unit) {
+        val s = uiState.value
+        val user = s.currentUser ?: return
+        viewModelScope.launch {
+            when (val r = repo.recordTransaction(scope, if (scope == "BUSINESS") s.activeBusiness?.id else null, if (scope == "BUSINESS") s.activeBranch?.id else null, walletId, category, type, amount, description, user.id, user.fullName, targetWalletId, partyName)) {
+                is RepoResult.Ok -> onDone(true, null)
+                is RepoResult.Err -> onDone(false, r.message)
+            }
+        }
+    }
+    fun voidTransaction(txId: String) {
+        val user = uiState.value.currentUser ?: return
+        viewModelScope.launch { repo.voidTransaction(txId, user.id, user.fullName); showToast("Amal bekor qilindi (audit tarixida saqlandi)") }
+    }
+
+    // ==================== POS, INVENTORY, PURCHASES ====================
     fun addToCart(product: ProductEntity) {
         _posState.update { st ->
             val idx = st.cart.indexOfFirst { it.product.id == product.id }
-            val updated = if (idx >= 0) {
-                st.cart.toMutableList().also { it[idx] = it[idx].copy(quantity = it[idx].quantity + 1) }
-            } else {
-                st.cart + CartLine(product, 1L)
-            }
+            val updated = if (idx >= 0) st.cart.toMutableList().also { it[idx] = it[idx].copy(quantity = it[idx].quantity + 1) } else st.cart + CartLine(product, 1L)
             st.copy(cart = updated)
         }
     }
-
     fun updateCartQty(productId: String, delta: Long) {
         _posState.update { st ->
-            val updated = st.cart.mapNotNull { line ->
+            st.copy(cart = st.cart.mapNotNull { line ->
                 if (line.product.id == productId) {
-                    val newQty = line.quantity + delta
-                    if (newQty <= 0L) null else line.copy(quantity = newQty)
+                    val nq = line.quantity + delta
+                    if (nq <= 0L) null else line.copy(quantity = nq)
                 } else line
-            }
-            st.copy(cart = updated)
+            })
         }
     }
-
-    fun removeFromCart(productId: String) {
-        _posState.update { st -> st.copy(cart = st.cart.filterNot { it.product.id == productId }) }
-    }
-
+    fun removeFromCart(productId: String) { _posState.update { st -> st.copy(cart = st.cart.filterNot { it.product.id == productId }) } }
     fun updateOrderSettings(discount: Long, taxPercent: Int, customerId: String?, customerName: String?, notes: String) {
-        _posState.update {
-            it.copy(
-                orderDiscount = discount.coerceAtLeast(0L),
-                taxPercent = taxPercent.coerceIn(0, 100),
-                selectedCustomerId = customerId,
-                selectedCustomerName = customerName,
-                notes = notes
-            )
-        }
+        _posState.update { it.copy(orderDiscount = discount.coerceAtLeast(0L), taxPercent = taxPercent.coerceIn(0, 100), selectedCustomerId = customerId, selectedCustomerName = customerName, notes = notes) }
     }
-
-    fun clearCart() {
-        _posState.value = PosState()
-    }
+    fun clearCart() { _posState.value = PosState() }
 
     fun checkout(paymentMethod: String, paidAmount: Long, onSuccess: (SaleEntity) -> Unit, onError: (String) -> Unit) {
-        val s = uiState.value
-        val pos = _posState.value
+        val s = uiState.value; val pos = _posState.value
         val biz = s.activeBusiness ?: return onError("Biznes topilmadi")
         val br = s.activeBranch ?: return onError("Filial topilmadi")
-        val wallet = s.businessWallets.firstOrNull {
-            if (paymentMethod == "CARD") it.type == "CARD" else it.type == "CASH"
-        } ?: s.businessWallets.firstOrNull() ?: return onError("Kassa hamyoni topilmadi")
+        val wallet = s.businessWallets.firstOrNull { if (paymentMethod == "CARD") it.type == "CARD" else it.type == "CASH" } ?: s.businessWallets.firstOrNull() ?: return onError("Kassa hamyoni topilmadi")
         val user = s.currentUser ?: return onError("Foydalanuvchi topilmadi")
-
         viewModelScope.launch {
-            when (val r = repo.completeSale(
-                businessId = biz.id,
-                branchId = br.id,
-                walletId = wallet.id,
-                cashierId = user.id,
-                cashierName = user.fullName,
-                cart = pos.cart,
-                orderDiscount = pos.orderDiscount,
-                taxAmount = pos.taxAmount,
-                paymentMethod = paymentMethod,
-                paidAmountInput = paidAmount,
-                customerId = pos.selectedCustomerId,
-                customerName = pos.selectedCustomerName,
-                notes = pos.notes,
-                idempotencyKey = pos.currentIdempotencyKey
-            )) {
-                is RepoResult.Ok -> {
-                    _posState.value = PosState()
-                    onSuccess(r.data)
-                }
+            when (val r = repo.completeSale(biz.id, br.id, wallet.id, user.id, user.fullName, pos.cart, pos.orderDiscount, pos.taxAmount, paymentMethod, paidAmount, pos.selectedCustomerId, pos.selectedCustomerName, pos.notes, pos.currentIdempotencyKey)) {
+                is RepoResult.Ok -> { _posState.value = PosState(); onSuccess(r.data) }
                 is RepoResult.Err -> onError(r.message)
             }
         }
     }
-
     fun refundSale(saleId: String, onDone: (String) -> Unit) {
-        val s = uiState.value
-        val wallet = s.businessWallets.firstOrNull() ?: return
-        val user = s.currentUser ?: return
+        val s = uiState.value; val wallet = s.businessWallets.firstOrNull() ?: return; val user = s.currentUser ?: return
         viewModelScope.launch {
             when (val r = repo.refundSale(saleId, wallet.id, user.id, user.fullName)) {
                 is RepoResult.Ok -> onDone("Chek qaytarildi va omborga tiklandi")
@@ -413,94 +592,9 @@ class MainViewModel(
         }
     }
 
-    // ==================== WALLETS & TRANSACTIONS ====================
-    fun addWallet(scope: String, name: String, type: String, currency: String, opening: Long, onDone: (Boolean, String?) -> Unit) {
-        val s = uiState.value
-        val userId = s.currentUser?.id ?: return
-        viewModelScope.launch {
-            when (val r = repo.addWallet(scope, userId, if (scope == "BUSINESS") s.activeBusiness?.id else null, if (scope == "BUSINESS") s.activeBranch?.id else null, name, type, currency, opening)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
-            }
-        }
-    }
-
-    fun addTransaction(
-        scope: String,
-        walletId: String,
-        category: String,
-        type: String,
-        amount: Long,
-        description: String,
-        targetWalletId: String? = null,
-        partyName: String? = null,
-        onDone: (Boolean, String?) -> Unit
-    ) {
-        val s = uiState.value
-        val user = s.currentUser ?: return
-        viewModelScope.launch {
-            when (val r = repo.recordTransaction(
-                scope = scope,
-                businessId = if (scope == "BUSINESS") s.activeBusiness?.id else null,
-                branchId = if (scope == "BUSINESS") s.activeBranch?.id else null,
-                walletId = walletId,
-                category = category,
-                type = type,
-                amount = amount,
-                description = description,
-                actorId = user.id,
-                actorName = user.fullName,
-                targetWalletId = targetWalletId,
-                partyName = partyName
-            )) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
-            }
-        }
-    }
-
-    fun voidTransaction(txId: String) {
-        val user = uiState.value.currentUser ?: return
-        viewModelScope.launch {
-            repo.voidTransaction(txId, user.id, user.fullName)
-            showToast("Amal bekor qilindi (audit tarixida saqlandi)")
-        }
-    }
-
-    // ==================== PRODUCTS, STOCK & PURCHASES ====================
-    fun saveProduct(
-        existingId: String?,
-        name: String,
-        sku: String,
-        barcode: String,
-        category: String,
-        description: String,
-        purchasePrice: Long,
-        sellingPrice: Long,
-        unit: String,
-        minStock: Long,
-        trackExpiry: Boolean,
-        initialStock: Long,
-        onDone: (Boolean, String?) -> Unit
-    ) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return onDone(false, "Biznes topilmadi")
-        val user = s.currentUser ?: return
-        val product = ProductEntity(
-            id = existingId ?: "p_${UUID.randomUUID().toString().take(10)}",
-            businessId = biz.id,
-            name = name.trim(),
-            sku = sku.trim(),
-            barcode = barcode.trim(),
-            category = category.trim().ifBlank { "Umumiy" },
-            description = description.trim(),
-            purchasePrice = purchasePrice,
-            sellingPrice = sellingPrice,
-            unit = unit.ifBlank { "dona" },
-            minStock = minStock,
-            active = true,
-            trackExpiry = trackExpiry
-        )
+    fun saveProduct(existingId: String?, name: String, sku: String, barcode: String, category: String, description: String, purchasePrice: Long, sellingPrice: Long, unit: String, minStock: Long, trackExpiry: Boolean, initialStock: Long, onDone: (Boolean, String?) -> Unit) {
+        val s = uiState.value; val biz = s.activeBusiness ?: return onDone(false, "Biznes topilmadi"); val user = s.currentUser ?: return
+        val product = ProductEntity(existingId ?: "p_${UUID.randomUUID().toString().take(10)}", biz.id, name.trim(), sku.trim(), barcode.trim(), category.trim().ifBlank { "Umumiy" }, description.trim(), purchasePrice, sellingPrice, unit.ifBlank { "dona" }, minStock, true, trackExpiry)
         viewModelScope.launch {
             when (val r = repo.saveProduct(product, if (existingId == null) initialStock else 0L, s.activeBranch?.id, user.id, user.fullName)) {
                 is RepoResult.Ok -> onDone(true, null)
@@ -508,197 +602,122 @@ class MainViewModel(
             }
         }
     }
-
     fun archiveProduct(productId: String) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val user = s.currentUser ?: return
-        viewModelScope.launch {
-            repo.archiveProduct(productId, biz.id, user.id, user.fullName)
-            showToast("Mahsulot arxivlandi")
-        }
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val user = s.currentUser ?: return
+        viewModelScope.launch { repo.archiveProduct(productId, biz.id, user.id, user.fullName); showToast("Mahsulot arxivlandi") }
     }
-
     fun stockIn(product: ProductEntity, qty: Long, unitCost: Long, expiryDate: Long?, supplier: String, note: String, onDone: (Boolean, String?) -> Unit) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val br = s.activeBranch ?: return
-        val user = s.currentUser ?: return
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val br = s.activeBranch ?: return; val user = s.currentUser ?: return
         viewModelScope.launch {
             when (val r = repo.stockIn(biz.id, br.id, product, qty, unitCost, expiryDate, supplier, note, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
     fun stockOut(product: ProductEntity, qty: Long, note: String, onDone: (Boolean, String?) -> Unit) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val br = s.activeBranch ?: return
-        val user = s.currentUser ?: return
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val br = s.activeBranch ?: return; val user = s.currentUser ?: return
         viewModelScope.launch {
             when (val r = repo.stockOutFefo(biz.id, br.id, product, qty, note, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
-    fun createPurchase(
-        supplierId: String?,
-        supplierName: String,
-        lines: List<PurchaseLineInput>,
-        discount: Long,
-        paidAmount: Long,
-        notes: String,
-        onDone: (Boolean, String?) -> Unit
-    ) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val br = s.activeBranch ?: return
-        val wallet = s.businessWallets.firstOrNull() ?: return onDone(false, "Hamyon topilmadi")
-        val user = s.currentUser ?: return
+    fun createPurchase(supplierId: String?, supplierName: String, lines: List<PurchaseLineInput>, discount: Long, paidAmount: Long, notes: String, onDone: (Boolean, String?) -> Unit) {
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val br = s.activeBranch ?: return; val wallet = s.businessWallets.firstOrNull() ?: return onDone(false, "Hamyon topilmadi"); val user = s.currentUser ?: return
         viewModelScope.launch {
             when (val r = repo.createPurchase(biz.id, br.id, wallet.id, supplierId, supplierName, lines, discount, paidAmount, notes, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
 
-    // ==================== CONTACTS & DEBTS ====================
+    // ==================== CONTACTS, DEBTS, TEAM, BRANCHES ====================
     fun saveContact(type: String, name: String, phone: String, email: String, address: String, notes: String, openingBalance: Long = 0L, onDone: (Boolean, String?) -> Unit) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val user = s.currentUser ?: return
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val user = s.currentUser ?: return
         viewModelScope.launch {
-            val contact = ContactEntity("cnt_${UUID.randomUUID().toString().take(10)}", biz.id, type, name.trim(), phone.trim(), email.trim(), address.trim(), notes.trim(), openingBalance)
-            when (val r = repo.saveContact(contact, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+            when (val r = repo.saveContact(ContactEntity("cnt_${UUID.randomUUID().toString().take(10)}", biz.id, type, name.trim(), phone.trim(), email.trim(), address.trim(), notes.trim(), openingBalance), user.id, user.fullName)) {
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
     fun createDebt(partyType: String, partyId: String?, partyName: String, debtType: String, amount: Long, description: String, dueDate: Long, onDone: (Boolean, String?) -> Unit) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val br = s.activeBranch ?: return
-        val user = s.currentUser ?: return
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val br = s.activeBranch ?: return; val user = s.currentUser ?: return
         viewModelScope.launch {
-            val debt = DebtEntity("dbt_${UUID.randomUUID().toString().take(10)}", biz.id, br.id, partyType, partyId, partyName.trim(), debtType, amount, "UZS", description.trim(), null, null, dueDate)
-            when (val r = repo.createDebt(debt, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+            when (val r = repo.createDebt(DebtEntity("dbt_${UUID.randomUUID().toString().take(10)}", biz.id, br.id, partyType, partyId, partyName.trim(), debtType, amount, "UZS", description.trim(), null, null, dueDate), user.id, user.fullName)) {
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
     fun recordRepayment(debtId: String, amount: Long, walletId: String?, method: String, note: String, onDone: (Boolean, String?) -> Unit) {
         val user = uiState.value.currentUser ?: return
         viewModelScope.launch {
             when (val r = repo.recordRepayment(debtId, amount, walletId, method, note, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
-    // ==================== TEAM, ROLES & BRANCHES ====================
-    fun inviteEmployee(fullName: String, phone: String, email: String, roleKey: String, roleName: String, branchId: String?, onDone: (Boolean, String?) -> Unit) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val user = s.currentUser ?: return
+    fun inviteEmployee(fullName: String, phone: String, email: String, roleKey: String, roleName: String, branchId: String?, employeeCode: String = "", onDone: (Boolean, String?) -> Unit) {
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val user = s.currentUser ?: return
         val code = "PD-${(1000..9999).random()}"
         viewModelScope.launch {
-            val emp = EmployeeEntity("emp_${UUID.randomUUID().toString().take(10)}", biz.id, branchId, fullName.trim(), phone.trim(), email.trim(), roleKey, roleName, "INVITED", code)
+            val emp = EmployeeEntity("emp_${UUID.randomUUID().toString().take(10)}", biz.id, branchId, fullName.trim(), phone.trim(), email.trim(), roleKey, roleName, "INVITED", code, employeeCode.trim(), branchId ?: "")
             when (val r = repo.saveEmployee(emp, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, "Taklif kodi: $code")
+                is RepoResult.Ok -> onDone(true, "Taklif yaratildi (SMS provayder ulanmagan). Lokal kod: $code")
                 is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
     fun updateEmployeeStatus(emp: EmployeeEntity, status: String) {
         val user = uiState.value.currentUser ?: return
-        viewModelScope.launch {
-            repo.saveEmployee(emp.copy(status = status), user.id, user.fullName)
-            showToast("Xodim holati yangilandi")
-        }
+        viewModelScope.launch { repo.saveEmployee(emp.copy(status = status), user.id, user.fullName); showToast("Xodim holati yangilandi") }
     }
-
-    fun saveRole(existingId: String?, name: String, roleKey: String, perms: Set<String>, onDone: (Boolean, String?) -> Unit) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val user = s.currentUser ?: return
+    fun saveRole(existingId: String?, name: String, roleKey: String, description: String, branchScope: String, dataVisibility: String, approvalLimit: Long, perms: Set<String>, onDone: (Boolean, String?) -> Unit) {
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val user = s.currentUser ?: return
         viewModelScope.launch {
-            val role = RoleEntity(existingId ?: "role_${UUID.randomUUID().toString().take(10)}", biz.id, roleKey.ifBlank { name.uppercase().take(10) }, name.trim(), perms.joinToString(","), false)
+            val role = RoleEntity(existingId ?: "role_${UUID.randomUUID().toString().take(10)}", biz.id, roleKey.ifBlank { name.uppercase().replace(" ", "_").take(14) }, name.trim(), perms.joinToString(","), false, description.trim(), branchScope, dataVisibility, approvalLimit, true)
             when (val r = repo.saveRole(role, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
     fun saveBranch(existingId: String?, name: String, address: String, phone: String, isMain: Boolean, onDone: (Boolean, String?) -> Unit) {
-        val s = uiState.value
-        val biz = s.activeBusiness ?: return
-        val user = s.currentUser ?: return
+        val s = uiState.value; val biz = s.activeBusiness ?: return; val user = s.currentUser ?: return
         viewModelScope.launch {
             val branch = BranchEntity(existingId ?: "br_${UUID.randomUUID().toString().take(10)}", biz.id, name.trim(), address.trim(), phone.trim(), isMain)
             when (val r = repo.saveBranch(branch, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
     fun saveBusiness(business: BusinessEntity, onDone: (Boolean, String?) -> Unit) {
         val user = uiState.value.currentUser ?: return
         viewModelScope.launch {
             when (val r = repo.saveBusiness(business, user.id, user.fullName)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
     fun updateProfile(fullName: String, phone: String, email: String, onDone: (Boolean, String?) -> Unit) {
         val user = uiState.value.currentUser ?: return
         viewModelScope.launch {
             when (val r = repo.updateProfile(user.id, fullName, phone, email)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
-
     fun changePassword(oldPass: String, newPass: String, onDone: (Boolean, String?) -> Unit) {
         val user = uiState.value.currentUser ?: return
         viewModelScope.launch {
             when (val r = repo.changePassword(user.id, oldPass, newPass)) {
-                is RepoResult.Ok -> onDone(true, null)
-                is RepoResult.Err -> onDone(false, r.message)
+                is RepoResult.Ok -> onDone(true, null); is RepoResult.Err -> onDone(false, r.message)
             }
         }
     }
+    fun markNotificationRead(id: String) { viewModelScope.launch { repo.markNotificationRead(id) } }
+    fun markAllNotificationsRead() { viewModelScope.launch { repo.markAllNotificationsRead() } }
 
-    fun markNotificationRead(id: String) {
-        viewModelScope.launch { repo.markNotificationRead(id) }
-    }
-
-    fun markAllNotificationsRead() {
-        viewModelScope.launch { repo.markAllNotificationsRead() }
-    }
-
-    class Factory(
-        private val repo: PulDaftarRepository,
-        private val prefs: SessionPreferences
-    ) : ViewModelProvider.Factory {
+    class Factory(private val repo: PulDaftarRepository, private val prefs: SessionPreferences) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(repo, prefs) as T
-        }
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = MainViewModel(repo, prefs) as T
     }
 }

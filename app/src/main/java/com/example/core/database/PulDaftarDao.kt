@@ -227,4 +227,63 @@ interface PulDaftarDao {
     // Clear all local cache tables if requested
     @Query("SELECT COUNT(*) FROM users")
     suspend fun countUsers(): Int
+
+    // ==================== PHASE 1 — PERSONAL FINANCE (Budgets, Savings, Recurring, Categories) ====================
+    @Query("SELECT * FROM personal_budgets WHERE ownerId = :ownerId AND isActive = 1 ORDER BY createdAt DESC")
+    fun observeBudgets(ownerId: String): Flow<List<BudgetEntity>>
+
+    @Query("SELECT * FROM personal_budgets WHERE isActive = 1 ORDER BY createdAt DESC")
+    fun observeAllBudgets(): Flow<List<BudgetEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBudget(budget: BudgetEntity)
+
+    @Query("UPDATE personal_budgets SET isActive = 0 WHERE id = :id")
+    suspend fun deactivateBudget(id: String)
+
+    @Query("SELECT * FROM savings_goals WHERE status != 'ARCHIVED' ORDER BY createdAt DESC")
+    fun observeAllSavingsGoals(): Flow<List<SavingsGoalEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavingsGoal(goal: SavingsGoalEntity)
+
+    @Query("SELECT * FROM savings_contributions ORDER BY createdAt DESC")
+    fun observeAllSavingsContributions(): Flow<List<SavingsContributionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSavingsContribution(contribution: SavingsContributionEntity): Long
+
+    @Query("SELECT * FROM recurring_transactions WHERE isActive = 1 ORDER BY nextRunAt ASC")
+    fun observeAllRecurring(): Flow<List<RecurringTransactionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecurring(item: RecurringTransactionEntity)
+
+    @Query("UPDATE recurring_transactions SET isActive = 0 WHERE id = :id")
+    suspend fun deactivateRecurring(id: String)
+
+    @Query("SELECT * FROM custom_categories WHERE isActive = 1 ORDER BY name ASC")
+    fun observeAllCustomCategories(): Flow<List<CustomCategoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomCategory(category: CustomCategoryEntity)
+
+    @Query("UPDATE custom_categories SET isActive = 0 WHERE id = :id")
+    suspend fun deactivateCustomCategory(id: String)
+
+    // ==================== PHASE 2 — SERVICE BUSINESS ====================
+    @Query("SELECT * FROM service_items WHERE isActive = 1 ORDER BY name ASC")
+    fun observeAllServices(): Flow<List<ServiceItemEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertService(service: ServiceItemEntity)
+
+    @Query("UPDATE service_items SET isActive = 0 WHERE id = :id")
+    suspend fun archiveService(id: String)
+
+    @Query("UPDATE wallets SET isArchived = 1, isActive = 0 WHERE id = :id")
+    suspend fun archiveWallet(id: String)
+
+    @Query("UPDATE sync_queue SET attempts = attempts + 1, lastError = :error WHERE status = 'PENDING'")
+    suspend fun recordSyncAttemptFailure(error: String)
 }

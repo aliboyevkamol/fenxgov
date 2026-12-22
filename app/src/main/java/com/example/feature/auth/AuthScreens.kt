@@ -75,14 +75,14 @@ fun WelcomeScreen(
         )
         Spacer(Modifier.height(24.dp))
         Text(
-            text = "Shaxsiy va biznes moliyangiz bir joyda",
+            text = "Shaxsiy moliya va biznes — bir joyda",
             style = MaterialTheme.typography.headlineMedium,
             color = MainText,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "Kassa (POS), ombor, qarzlar, xarajatlar va hisobotlar — oflayn rejimda ham tez va aniq ishlaydi.",
+            text = "Shaxsiy hamyonlar, byudjet va jamg‘armalarni biznessiz ham boshqaring. Istasangiz do‘kon, xizmat yoki ko‘p filialli biznes qo‘shing.",
             style = MaterialTheme.typography.bodyMedium,
             color = SecondaryText,
             textAlign = TextAlign.Center
@@ -170,13 +170,13 @@ fun SignUpPhoneScreen(
             PulDaftarCard {
                 Text("Hisob yaratish", style = MaterialTheme.typography.titleMedium, color = MainText)
                 Spacer(Modifier.height(4.dp))
-                Text("Shaxsiy va biznes hisoblaringiz xavfsiz yaratiladi.", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                Text("Avval shaxsiy moliya ochiladi. Biznes yaratish majburiy emas — keyinroq istalgan vaqtda qo‘shishingiz mumkin.", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
                 Spacer(Modifier.height(16.dp))
                 PulDaftarTextField(fullName, { fullName = it }, "Ism va familiya", leadingIcon = Icons.Outlined.Person, testTag = "signup_name_input")
                 Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(phone, { phone = it }, "Telefon raqami", leadingIcon = Icons.Outlined.Phone, keyboardType = KeyboardType.Phone, testTag = "signup_phone_input")
                 Spacer(Modifier.height(12.dp))
-                PulDaftarTextField(businessName, { businessName = it }, "Biznes / Do‘kon nomi", leadingIcon = Icons.Outlined.Storefront, testTag = "signup_biz_input")
+                PulDaftarTextField(businessName, { businessName = it }, "Biznes nomi (ixtiyoriy)", leadingIcon = Icons.Outlined.Storefront, testTag = "signup_biz_input")
                 Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(
                     password, { password = it }, "Parol (kamida 6 belgi)",
@@ -238,11 +238,13 @@ fun SignUpEmailScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             PulDaftarCard {
+                Text("Shaxsiy moliya darhol ishlaydi; biznes nomi ixtiyoriy.", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(fullName, { fullName = it }, "Ism va familiya", leadingIcon = Icons.Outlined.Person)
                 Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(email, { email = it }, "Email manzil", leadingIcon = Icons.Outlined.Email, keyboardType = KeyboardType.Email)
                 Spacer(Modifier.height(12.dp))
-                PulDaftarTextField(businessName, { businessName = it }, "Biznes nomi", leadingIcon = Icons.Outlined.Storefront)
+                PulDaftarTextField(businessName, { businessName = it }, "Biznes nomi (ixtiyoriy)", leadingIcon = Icons.Outlined.Storefront)
                 Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(
                     password, { password = it }, "Parol",
@@ -420,7 +422,10 @@ fun OtpVerificationScreen(
                 Text("6 xonali tasdiqlash kodini kiriting", style = MaterialTheme.typography.titleMedium, color = MainText)
                 if (!authFlow.devPreviewOtp.isNullOrBlank()) {
                     Spacer(Modifier.height(8.dp))
-                    StatusBadge("SMS provayder ulanmagan · Lokal kod: ${authFlow.devPreviewOtp}", BadgeTone.WARNING)
+                    StatusBadge("Debug rejim · SMS provayder ulanmagan · Kod: ${authFlow.devPreviewOtp}", BadgeTone.WARNING)
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                    StatusBadge("SMS provayder sozlanmagan. Kod yuborish backend orqali ulanadi.", BadgeTone.INFO)
                 }
                 Spacer(Modifier.height(16.dp))
                 PulDaftarTextField(code, { if (it.length <= 6) code = it }, "Tasdiqlash kodi", keyboardType = KeyboardType.Number, leadingIcon = Icons.Outlined.Pin)

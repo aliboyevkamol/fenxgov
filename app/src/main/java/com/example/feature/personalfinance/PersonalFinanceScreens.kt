@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.common.DateFormatter
 import com.example.core.common.LocalAppStrings
 import com.example.core.common.MoneyFormatter
+import com.example.core.common.PeriodFilter
 import com.example.core.database.TransactionEntity
 import com.example.core.database.WalletEntity
 import com.example.core.designsystem.*
@@ -77,14 +78,31 @@ fun PersonalHomeScreen(
         item {
             SegmentedModeToggle(
                 leftLabel = s.personalMode,
-                rightLabel = s.businessMode,
+                rightLabel = if (state.hasBusiness) s.businessMode else "+ Biznes",
                 isLeftSelected = true,
                 onSelectLeft = { vm.setMode("PERSONAL") },
                 onSelectRight = {
-                    vm.setMode("BUSINESS")
-                    onNavigate(Routes.BIZ_DASHBOARD)
+                    if (state.hasBusiness) {
+                        vm.setMode("BUSINESS")
+                        onNavigate(if (state.businesses.size > 1) Routes.BIZ_SWITCHER else Routes.BIZ_DASHBOARD)
+                    } else {
+                        onNavigate(Routes.BIZ_CREATE)
+                    }
                 }
             )
+        }
+        // Period Filter Chips
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(PeriodFilter.entries) { period ->
+                    FilterChip(
+                        selected = state.personalPeriod == period,
+                        onClick = { vm.setPersonalPeriod(period) },
+                        label = { Text(period.labelUz, maxLines = 1) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
         }
         // Hero Balance Card
         item {
@@ -128,13 +146,80 @@ fun PersonalHomeScreen(
         }
         item {
             MetricKpiCard(
-                label = s.netCashFlow,
+                label = "${s.netCashFlow} (${state.personalPeriod.labelUz})",
                 value = MoneyFormatter.format(netFlow, showSign = true),
                 icon = Icons.Outlined.TrendingUp,
                 tint = if (netFlow >= 0) SuccessGreen else ErrorRed,
                 tintBg = if (netFlow >= 0) SuccessSoft else ErrorSoft,
-                subtitle = "${state.personalWallets.size} ta hamyon"
+                subtitle = "${state.personalWallets.size} ta hamyon · Jamg‘arma: ${MoneyFormatter.formatCompact(state.totalSavingsBalance)} so‘m"
             )
+        }
+        // Personal Finance Planning Hub
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MetricKpiCard(
+                    label = "Byudjetlar",
+                    value = "${state.budgets.size} ta",
+                    icon = Icons.Outlined.TrackChanges,
+                    tint = PrimaryBlue,
+                    tintBg = SecondarySurface,
+                    subtitle = "Oylik limit",
+                    onClick = { onNavigate(Routes.PERSONAL_BUDGETS) },
+                    modifier = Modifier.weight(1f)
+                )
+                MetricKpiCard(
+                    label = "Jamg‘arma",
+                    value = MoneyFormatter.formatCompact(state.totalSavingsBalance),
+                    icon = Icons.Outlined.Savings,
+                    tint = SuccessGreen,
+                    tintBg = SuccessSoft,
+                    subtitle = "${state.savingsGoals.size} ta maqsad",
+                    onClick = { onNavigate(Routes.PERSONAL_SAVINGS) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MetricKpiCard(
+                    label = "Takroriy amallar",
+                    value = "${state.recurringTransactions.size} ta",
+                    icon = Icons.Outlined.Repeat,
+                    tint = WarningAmber,
+                    tintBg = WarningSoft,
+                    subtitle = "Avtomatik reja",
+                    onClick = { onNavigate(Routes.PERSONAL_RECURRING) },
+                    modifier = Modifier.weight(1f)
+                )
+                MetricKpiCard(
+                    label = "Kategoriyalar",
+                    value = "${state.customCategories.size} ta",
+                    icon = Icons.Outlined.Category,
+                    tint = DarkBlue,
+                    tintBg = SecondarySurface,
+                    subtitle = "Shaxsiy toifalar",
+                    onClick = { onNavigate(Routes.PERSONAL_CATEGORIES) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        if (!state.hasBusiness) {
+            item {
+                PulDaftarCard(
+                    containerColor = InfoBlueSoft,
+                    borderColor = PrimaryBlue.copy(alpha = 0.25f),
+                    onClick = { onNavigate(Routes.BIZ_CREATE) }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Outlined.Storefront, contentDescription = null, tint = PrimaryBlue, modifier = Modifier.size(28.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Biznesingiz bormi? (ixtiyoriy)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = MainText)
+                            Text("Oddiy hisob, kassa (POS) yoki xizmatlar boshqaruvini alohida oching.", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                        }
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = PrimaryBlue)
+                    }
+                }
+            }
         }
         item {
             SectionHeader("Hamyonlar", "Barchasi", { onNavigate(Routes.PERSONAL_WALLETS) })
@@ -166,19 +251,19 @@ fun PersonalHomeScreen(
         item {
             SectionHeader(s.recentTransactions, s.all, { onNavigate(Routes.PERSONAL_TRANSACTIONS) })
         }
-        if (state.personalTransactions.isEmpty()) {
+        if (state.personalPeriodTransactions.isEmpty()) {
             item {
                 PulDaftarCard {
                     EmptyStateView(
                         title = "Amallar hali yo‘q",
-                        subtitle = "Birinchi kirim yoki chiqimni qo‘shing",
+                        subtitle = "${state.personalPeriod.labelUz} davrida yozuv topilmadi",
                         actionText = "+ Kirim qo‘shish",
                         onAction = { onNavigate(Routes.PERSONAL_ADD_INCOME) }
                     )
                 }
             }
         } else {
-            items(state.personalTransactions.take(6)) { tx ->
+            items(state.personalPeriodTransactions.take(6)) { tx ->
                 TransactionRowCard(tx = tx, onClick = { onNavigate(Routes.opDetails(tx.id)) })
             }
         }
@@ -293,13 +378,15 @@ fun AddTransactionScreen(
     onBack: () -> Unit
 ) {
     val wallets = if (scope == "PERSONAL") state.personalWallets else state.businessWallets
-    val categories = if (type == "INCOME") {
+    val baseCategories = if (type == "INCOME") {
         if (scope == "PERSONAL") listOf("Oylik maosh", "Freelance", "Bonus", "Sovg‘a", "Boshqa kirim")
         else listOf("Savdo tushumi", "Xizmat to‘lovi", "Qarz qaytarish", "Boshqa kirim")
     } else {
         if (scope == "PERSONAL") listOf("Oziq-ovqat", "Transport", "Kommunal", "Sog‘liq", "Ta’lim", "Kiyim", "Boshqa chiqim")
         else listOf("Ijara", "Oylik maosh", "Kommunal", "Transport", "Reklama", "Soliq", "Boshqa chiqim")
     }
+    val customCats = if (scope == "PERSONAL") state.customCategories.filter { it.type == type }.map { it.name } else emptyList()
+    val categories = (baseCategories + customCats).distinct()
     var amountText by remember { mutableStateOf("") }
     var selectedWallet by remember { mutableStateOf(wallets.firstOrNull()?.id ?: "") }
     var selectedCategory by remember { mutableStateOf(categories.first()) }
@@ -515,6 +602,7 @@ fun FiltersScreen(filter: FilterState, state: AppUiState, vm: MainViewModel, onB
 // Personal Wallets & Transfers (Nav Tab)
 @Composable
 fun PersonalWalletsScreen(state: AppUiState, vm: MainViewModel) {
+    var editingWallet by remember { mutableStateOf<WalletEntity?>(null) }
     var showAddWallet by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
 
@@ -524,7 +612,7 @@ fun PersonalWalletsScreen(state: AppUiState, vm: MainViewModel) {
             subtitle = MoneyFormatter.format(state.personalTotalBalance),
             actions = {
                 IconButton(onClick = { showTransfer = true }) { Icon(Icons.Filled.SwapHoriz, contentDescription = "O‘tkazma", tint = PrimaryBlue) }
-                IconButton(onClick = { showAddWallet = true }) { Icon(Icons.Filled.Add, contentDescription = "Qo‘shish", tint = PrimaryBlue) }
+                IconButton(onClick = { editingWallet = null; showAddWallet = true }) { Icon(Icons.Filled.Add, contentDescription = "Qo‘shish", tint = PrimaryBlue) }
             }
         )
         LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -539,9 +627,29 @@ fun PersonalWalletsScreen(state: AppUiState, vm: MainViewModel) {
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(wallet.name, style = MaterialTheme.typography.titleMedium, color = MainText)
-                            Text(wallet.type, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                            Text(
+                                buildString {
+                                    append(wallet.type)
+                                    if (wallet.description.isNotBlank()) append(" · ${wallet.description}")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SecondaryText,
+                                maxLines = 1
+                            )
                         }
-                        Text(MoneyFormatter.format(state.walletBalance(wallet), wallet.currency), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MainText)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(MoneyFormatter.format(state.walletBalance(wallet), wallet.currency), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MainText)
+                            Row {
+                                IconButton(onClick = { editingWallet = wallet; showAddWallet = true }) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = "Tahrirlash", tint = PrimaryBlue, modifier = Modifier.size(18.dp))
+                                }
+                                if (state.personalWallets.size > 1) {
+                                    IconButton(onClick = { vm.archiveWallet(wallet.id) }) {
+                                        Icon(Icons.Outlined.Archive, contentDescription = "Arxivlash", tint = ErrorRed, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -553,12 +661,14 @@ fun PersonalWalletsScreen(state: AppUiState, vm: MainViewModel) {
     }
 
     if (showAddWallet) {
-        var name by remember { mutableStateOf("") }
-        var type by remember { mutableStateOf("CASH") }
-        var opening by remember { mutableStateOf("0") }
+        val current = editingWallet
+        var name by remember(current) { mutableStateOf(current?.name ?: "") }
+        var type by remember(current) { mutableStateOf(current?.type ?: "CASH") }
+        var opening by remember(current) { mutableStateOf((current?.openingBalance ?: 0L).toString()) }
+        var desc by remember(current) { mutableStateOf(current?.description ?: "") }
         AlertDialog(
-            onDismissRequest = { showAddWallet = false },
-            title = { Text("Yangi hamyon") },
+            onDismissRequest = { showAddWallet = false; editingWallet = null },
+            title = { Text(if (current == null) "Yangi hamyon" else "Hamyonni tahrirlash") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     PulDaftarTextField(name, { name = it }, "Nomi")
@@ -568,16 +678,17 @@ fun PersonalWalletsScreen(state: AppUiState, vm: MainViewModel) {
                         }
                     }
                     PulDaftarTextField(opening, { opening = it.filter { c -> c.isDigit() } }, "Boshlang‘ich balans", keyboardType = KeyboardType.Number)
+                    PulDaftarTextField(desc, { desc = it }, "Izoh (ixtiyoriy)")
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    vm.addWallet("PERSONAL", name, type, "UZS", MoneyFormatter.parseAmount(opening) ?: 0L) { ok, msg ->
-                        if (ok) showAddWallet = false else vm.showToast(msg ?: "Xato")
+                    vm.addOrEditWallet(current, "PERSONAL", name, type, current?.currency ?: "UZS", MoneyFormatter.parseAmount(opening) ?: 0L, desc) { ok, msg ->
+                        if (ok) { showAddWallet = false; editingWallet = null } else vm.showToast(msg ?: "Xato")
                     }
                 }) { Text("Saqlash") }
             },
-            dismissButton = { TextButton(onClick = { showAddWallet = false }) { Text("Bekor") } }
+            dismissButton = { TextButton(onClick = { showAddWallet = false; editingWallet = null }) { Text("Bekor") } }
         )
     }
 

@@ -82,33 +82,51 @@ fun InviteEmployeeScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Uni
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("+998 ") }
     var email by remember { mutableStateOf("") }
+    var employeeCode by remember { mutableStateOf("") }
     var selectedRole by remember { mutableStateOf(state.roles.firstOrNull { it.roleKey == "CASHIER" } ?: state.roles.firstOrNull()) }
     var selectedBranchId by remember { mutableStateOf(state.activeBranch?.id) }
     var resultMsg by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
-        PulDaftarTopBar("Xodim taklif qilish", onBack = onBack)
+        PulDaftarTopBar("Xodim taklif qilish", "SMS provayder ulanmagan", onBack)
         Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PulDaftarCard {
-                PulDaftarTextField(name, { name = it }, "Ism va familiya")
-                Spacer(Modifier.height(10.dp))
-                PulDaftarTextField(phone, { phone = it }, "Telefon raqami")
-                Spacer(Modifier.height(10.dp))
-                PulDaftarTextField(email, { email = it }, "Email (ixtiyoriy)")
+                StatusBadge("Lokal taklif kodi yaratiladi — SMS avtomatik yuborilmaydi", BadgeTone.WARNING)
                 Spacer(Modifier.height(12.dp))
-                Text("Rol", style = MaterialTheme.typography.labelLarge)
+                PulDaftarTextField(name, { name = it }, "Ism va familiya", leadingIcon = Icons.Outlined.Person, testTag = "emp_name_input")
+                Spacer(Modifier.height(10.dp))
+                PulDaftarTextField(phone, { phone = it }, "Telefon raqami", leadingIcon = Icons.Outlined.Phone, testTag = "emp_phone_input")
+                Spacer(Modifier.height(10.dp))
+                PulDaftarTextField(email, { email = it }, "Email (ixtiyoriy)", leadingIcon = Icons.Outlined.Email)
+                Spacer(Modifier.height(10.dp))
+                PulDaftarTextField(employeeCode, { employeeCode = it }, "Xodim kodi / ID (ixtiyoriy)", leadingIcon = Icons.Outlined.Badge)
+                Spacer(Modifier.height(12.dp))
+                Text("Rol", style = MaterialTheme.typography.labelLarge, color = MainText)
                 Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.roles) { r ->
-                        FilterChip(selected = selectedRole?.id == r.id, onClick = { selectedRole = r }, label = { Text(r.name) })
+                        FilterChip(
+                            selected = selectedRole?.id == r.id,
+                            onClick = { selectedRole = r },
+                            label = { Text(r.name) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
                     }
                 }
+                if (selectedRole != null && selectedRole!!.description.isNotBlank()) {
+                    Text(selectedRole!!.description, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                }
                 Spacer(Modifier.height(12.dp))
-                Text("Filial", style = MaterialTheme.typography.labelLarge)
+                Text("Biriktirilgan filial", style = MaterialTheme.typography.labelLarge, color = MainText)
                 Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.branches) { b ->
-                        FilterChip(selected = selectedBranchId == b.id, onClick = { selectedBranchId = b.id }, label = { Text(b.name) })
+                        FilterChip(
+                            selected = selectedBranchId == b.id,
+                            onClick = { selectedBranchId = b.id },
+                            label = { Text(b.name) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
                     }
                 }
                 if (resultMsg != null) {
@@ -116,12 +134,12 @@ fun InviteEmployeeScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Uni
                     StatusBadge(resultMsg!!, BadgeTone.SUCCESS)
                 }
                 Spacer(Modifier.height(14.dp))
-                PrimaryGradientButton("Taklif yaratish", onClick = {
+                PrimaryGradientButton("Taklif yaratish", icon = Icons.Outlined.PersonAdd, onClick = {
                     val r = selectedRole ?: return@PrimaryGradientButton
-                    vm.inviteEmployee(name, phone, email, r.roleKey, r.name, selectedBranchId) { ok, msg ->
+                    vm.inviteEmployee(name, phone, email, r.roleKey, r.name, selectedBranchId, employeeCode) { ok, msg ->
                         if (ok) { resultMsg = msg; vm.showToast(msg ?: "Taklif yaratildi") } else vm.showToast(msg ?: "Xato")
                     }
-                })
+                }, testTag = "emp_invite_submit_btn")
             }
         }
     }
@@ -154,78 +172,257 @@ fun EmployeeProfileScreen(empId: String, state: AppUiState, vm: MainViewModel, o
     }
 }
 
+private fun branchScopeLabelUz(scope: String): String = when (scope) {
+    "ALL" -> "Barcha filiallar"
+    "ASSIGNED" -> "Biriktirilgan filiallar"
+    else -> "Faqat bitta filial"
+}
+
+private fun dataVisibilityLabelUz(vis: String): String = when (vis) {
+    "ALL" -> "Barcha yozuvlar"
+    "OWN_BRANCH" -> "Faqat o‘z filiali"
+    else -> "Faqat o‘z yozuvlari"
+}
+
 // 75. Roles Management
 @Composable
 fun RolesManagementScreen(state: AppUiState, onBack: () -> Unit, onNavigate: (String) -> Unit) {
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
         PulDaftarTopBar("Rollar", "${state.roles.size} ta rol", onBack, actions = {
-            IconButton(onClick = { onNavigate(Routes.roleEdit("new")) }) { Icon(Icons.Filled.Add, contentDescription = "Yangi rol", tint = PrimaryBlue) }
+            IconButton(onClick = { onNavigate(Routes.roleEdit("new")) }) {
+                Icon(Icons.Filled.Add, contentDescription = "Yangi rol", tint = PrimaryBlue)
+            }
         })
         LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                SecondaryButton(
+                    text = "Yangi maxsus rol yaratish",
+                    icon = Icons.Outlined.AddModerator,
+                    onClick = { onNavigate(Routes.roleEdit("new")) }
+                )
+            }
             items(state.roles) { r ->
                 val perms = r.permissionsCsv.split(",").filter { it.isNotBlank() }
-                PulDaftarCard(onClick = { onNavigate(Routes.roleEdit(r.id)) }, contentPadding = 12.dp) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(r.name, style = MaterialTheme.typography.titleMedium)
+                PulDaftarCard(onClick = { onNavigate(Routes.roleEdit(r.id)) }, contentPadding = 14.dp) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(r.name, style = MaterialTheme.typography.titleMedium, color = MainText, modifier = Modifier.weight(1f))
                         StatusBadge("${perms.size} ruxsat", BadgeTone.INFO)
                     }
-                    Text(r.roleKey, style = MaterialTheme.typography.labelSmall, color = SecondaryText)
+                    if (r.description.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(r.description, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusBadge(branchScopeLabelUz(r.branchScope), BadgeTone.NEUTRAL)
+                        StatusBadge(dataVisibilityLabelUz(r.dataVisibility), BadgeTone.NEUTRAL)
+                    }
                 }
             }
         }
     }
 }
 
-// 76. Permissions Matrix
+// 76. Friendly Grouped Permissions Catalog
 @Composable
 fun PermissionsManagementScreen(onBack: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query) {
+        if (query.isBlank()) Permissions.CATALOG
+        else Permissions.CATALOG.filter {
+            it.titleUz.contains(query, true) || it.descriptionUz.contains(query, true) || it.group.contains(query, true)
+        }
+    }
+    val grouped = remember(filtered) { filtered.groupBy { it.group } }
+
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
-        PulDaftarTopBar("Ruxsatlar katalogi (RBAC)", "${Permissions.ALL.size} ta ruxsat", onBack)
-        LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(Permissions.ALL) { perm ->
-                PulDaftarCard(contentPadding = 12.dp) {
-                    Text(perm, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = PrimaryBlue)
+        PulDaftarTopBar("Ruxsatlar katalogi", "${Permissions.CATALOG.size} ta imkoniyat", onBack)
+        LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                PulDaftarTextField(query, { query = it }, "Ruxsat bo‘yicha qidirish", leadingIcon = Icons.Outlined.Search)
+            }
+            grouped.forEach { (groupName, perms) ->
+                item {
+                    SectionHeader("$groupName (${perms.size})")
+                }
+                items(perms) { item ->
+                    PulDaftarCard(contentPadding = 12.dp) {
+                        Text(item.titleUz, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = MainText)
+                        Spacer(Modifier.height(2.dp))
+                        Text(item.descriptionUz, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                    }
                 }
             }
         }
     }
 }
 
-// 77. Create/Edit Role
+// 77. Create/Edit Role (Least-privilege default + grouped friendly UI + preview)
 @Composable
 fun RoleEditScreen(roleId: String, state: AppUiState, vm: MainViewModel, onBack: () -> Unit) {
     val existing = state.roles.firstOrNull { it.id == roleId }
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var selected by remember {
-        mutableStateOf(existing?.permissionsCsv?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: setOf(Permissions.DASHBOARD_VIEW))
+    var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
+    var description by remember(existing) { mutableStateOf(existing?.description ?: "") }
+    var branchScope by remember(existing) { mutableStateOf(existing?.branchScope ?: "SINGLE") }
+    var dataVisibility by remember(existing) { mutableStateOf(existing?.dataVisibility ?: "OWN_RECORDS") }
+    var approvalLimitText by remember(existing) { mutableStateOf((existing?.approvalLimit ?: 0L).takeIf { it > 0L }?.toString() ?: "") }
+    var query by remember { mutableStateOf("") }
+    // Least privilege: new custom roles ALWAYS start with emptySet()
+    var selected by remember(existing) {
+        mutableStateOf(
+            existing?.permissionsCsv?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+        )
     }
+
+    val filteredCatalog = remember(query) {
+        if (query.isBlank()) Permissions.CATALOG
+        else Permissions.CATALOG.filter {
+            it.titleUz.contains(query, true) || it.descriptionUz.contains(query, true) || it.group.contains(query, true)
+        }
+    }
+    val grouped = remember(filteredCatalog) { filteredCatalog.groupBy { it.group } }
+
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
-        PulDaftarTopBar(if (existing == null) "Yangi rol" else "Rolni tahrirlash", onBack = onBack)
-        LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PulDaftarTopBar(
+            title = if (existing == null) "Yangi rol yaratish" else "Rolni tahrirlash",
+            subtitle = "${selected.size} ta ruxsat tanlangan",
+            onBack = onBack
+        )
+        LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Identity & Scope Card
             item {
                 PulDaftarCard {
-                    PulDaftarTextField(name, { name = it }, "Rol nomi")
-                }
-            }
-            items(Permissions.ALL) { perm ->
-                val checked = perm in selected
-                PulDaftarCard(contentPadding = 8.dp, onClick = {
-                    selected = if (checked) selected - perm else selected + perm
-                }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = checked, onCheckedChange = {
-                            selected = if (checked) selected - perm else selected + perm
-                        })
-                        Text(perm, style = MaterialTheme.typography.bodyMedium)
+                    Text("Rol ma’lumotlari", style = MaterialTheme.typography.titleMedium, color = MainText)
+                    Spacer(Modifier.height(10.dp))
+                    PulDaftarTextField(name, { name = it }, "Rol nomi (masalan: Katta sotuvchi)", testTag = "role_name_input")
+                    Spacer(Modifier.height(10.dp))
+                    PulDaftarTextField(description, { description = it }, "Qisqa tavsif (nima qila oladi)")
+                    Spacer(Modifier.height(12.dp))
+                    Text("Filial doirasi", style = MaterialTheme.typography.labelLarge, color = MainText)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("SINGLE" to "Bitta filial", "ASSIGNED" to "Biriktirilganlar", "ALL" to "Barchasi")) { (code, label) ->
+                            FilterChip(
+                                selected = branchScope == code,
+                                onClick = { branchScope = code },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Text("Ma’lumot ko‘rinishi", style = MaterialTheme.typography.labelLarge, color = MainText)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("OWN_RECORDS" to "Faqat o‘zi", "OWN_BRANCH" to "O‘z filiali", "ALL" to "Barchasi")) { (code, label) ->
+                            FilterChip(
+                                selected = dataVisibility == code,
+                                onClick = { dataVisibility = code },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    PulDaftarTextField(
+                        approvalLimitText,
+                        { approvalLimitText = it.filter { c -> c.isDigit() } },
+                        "Tasdiqlash limiti (UZS, 0 = cheklanmagan)",
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                    )
                 }
             }
+
+            // Live Role Preview Card
             item {
-                PrimaryGradientButton("Rolni saqlash", onClick = {
-                    vm.saveRole(existing?.id, name, existing?.roleKey ?: "", selected) { ok, msg ->
-                        if (ok) { vm.showToast("Rol saqlandi"); onBack() } else vm.showToast(msg ?: "Xato")
+                PulDaftarCard(containerColor = InfoBlueSoft, borderColor = PrimaryBlue.copy(alpha = 0.25f)) {
+                    Text("Jonli ko‘rinish (Preview)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = PrimaryBlue)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "${name.ifBlank { "Yangi rol" }} · ${selected.size} ta ruxsat · ${branchScopeLabelUz(branchScope)} · ${dataVisibilityLabelUz(dataVisibility)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MainText
+                    )
+                    val limit = MoneyFormatter.parseAmount(approvalLimitText) ?: 0L
+                    if (limit > 0L) {
+                        Text("Maksimal mustaqil limit: ${MoneyFormatter.format(limit)}", style = MaterialTheme.typography.labelSmall, color = SecondaryText)
                     }
-                })
+                }
+            }
+
+            // Search box
+            item {
+                PulDaftarTextField(query, { query = it }, "Ruxsatlarni qidirish...", leadingIcon = Icons.Outlined.Search)
+            }
+
+            // Grouped Permission Checkboxes
+            grouped.forEach { (groupName, itemsInGroup) ->
+                val groupKeys = itemsInGroup.map { it.key }.toSet()
+                val allSelected = groupKeys.isNotEmpty() && groupKeys.all { it in selected }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("$groupName (${groupKeys.count { it in selected }}/${groupKeys.size})", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MainText)
+                        TextButton(
+                            onClick = {
+                                selected = if (allSelected) selected - groupKeys else selected + groupKeys
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (allSelected) "Tozalash" else "Barchasini tanlash", color = PrimaryBlue, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+                items(itemsInGroup) { perm ->
+                    val checked = perm.key in selected
+                    PulDaftarCard(
+                        contentPadding = 10.dp,
+                        borderColor = if (checked) PrimaryBlue else BorderBlue,
+                        onClick = { selected = if (checked) selected - perm.key else selected + perm.key }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { selected = if (checked) selected - perm.key else selected + perm.key }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(perm.titleUz, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MainText)
+                                Text(perm.descriptionUz, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(4.dp))
+                PrimaryGradientButton(
+                    text = "Rolni saqlash",
+                    icon = Icons.Filled.Check,
+                    onClick = {
+                        if (name.isBlank()) {
+                            vm.showToast("Rol nomini kiriting")
+                            return@PrimaryGradientButton
+                        }
+                        val limit = MoneyFormatter.parseAmount(approvalLimitText) ?: 0L
+                        vm.saveRole(
+                            existingId = existing?.id,
+                            name = name,
+                            roleKey = existing?.roleKey ?: "",
+                            description = description,
+                            branchScope = branchScope,
+                            dataVisibility = dataVisibility,
+                            approvalLimit = limit,
+                            perms = selected
+                        ) { ok, msg ->
+                            if (ok) { vm.showToast("Rol saqlandi"); onBack() } else vm.showToast(msg ?: "Xato")
+                        }
+                    },
+                    testTag = "role_save_btn"
+                )
             }
         }
     }
@@ -284,8 +481,8 @@ fun BranchesDashboardScreen(state: AppUiState, onBack: () -> Unit, onNavigate: (
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     QuickActionTile(Icons.Outlined.Store, "Filiallar", { onNavigate(Routes.BRANCH_LIST) }, PrimaryBlue, SecondarySurface, Modifier.weight(1f))
-                    QuickActionTile(Icons.Outlined.SwapHoriz, "Almashtir", { onNavigate(Routes.BRANCH_SWITCHER) }, SuccessGreen, SuccessSoft, Modifier.weight(1f))
-                    QuickActionTile(Icons.Outlined.Business, "Biznes", { onNavigate(Routes.BIZ_PROFILE) }, DarkBlue, SecondarySurface, Modifier.weight(1f))
+                    QuickActionTile(Icons.Outlined.SwapHoriz, "Bizneslar", { onNavigate(Routes.BIZ_SWITCHER) }, SuccessGreen, SuccessSoft, Modifier.weight(1f))
+                    QuickActionTile(Icons.Outlined.AddBusiness, "Yangi", { onNavigate(Routes.BIZ_CREATE) }, DarkBlue, SecondarySurface, Modifier.weight(1f))
                     QuickActionTile(Icons.Outlined.Settings, "Sozlama", { onNavigate(Routes.BIZ_SETTINGS) }, WarningAmber, WarningSoft, Modifier.weight(1f))
                 }
             }
@@ -435,19 +632,49 @@ fun BusinessProfileScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Un
     }
 }
 
-// 87 & 88. Business & Branch Settings
+// 87 & 88. Business & Branch Settings (with operating mode & module toggles)
 @Composable
-fun BusinessSettingsScreen(title: String, state: AppUiState, onBack: () -> Unit) {
+fun BusinessSettingsScreen(title: String, state: AppUiState, vm: MainViewModel, onBack: () -> Unit) {
+    val biz = state.activeBusiness
+    val modeLabel = when (biz?.operatingMode) {
+        "SIMPLE_ACCOUNTING" -> "Oddiy kirim-chiqim"
+        "SERVICE_BUSINESS" -> "Xizmat biznesi"
+        else -> "Savdo va Kassa (POS)"
+    }
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
-        PulDaftarTopBar(title, onBack = onBack)
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PulDaftarTopBar(title, biz?.name, onBack)
+        Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PulDaftarCard {
-                DetailRow("Asosiy valyuta", state.activeBusiness?.currency ?: "UZS")
-                DetailRow("Vaqt zonasi", state.activeBusiness?.timeZone ?: "Asia/Tashkent")
+                DetailRow("Ish rejimi", modeLabel)
+                DetailRow("Asosiy valyuta", biz?.currency ?: "UZS")
+                DetailRow("Vaqt zonasi", biz?.timeZone ?: "Asia/Tashkent")
                 DetailRow("Faol filial", state.activeBranch?.name ?: "—")
-                DetailRow("Ombor usuli", "FEFO (Birinchi muddati o‘tadigan chiqadi)")
-                DetailRow("Pul hisobi", "Butun son (Float/Double ishlatilmaydi)")
+                DetailRow("Ombor usuli", "FEFO (Muddati yaqin birinchi chiqadi)")
+                DetailRow("Pul hisobi", "Butun son (aniq hisob-kitob)")
+            }
+            if (biz != null) {
+                PulDaftarCard {
+                    Text("Faol modullar", style = MaterialTheme.typography.titleMedium, color = MainText)
+                    Spacer(Modifier.height(6.dp))
+                    ModuleSwitchRow("Kassa (POS)", biz.posEnabled) { vm.saveBusiness(biz.copy(posEnabled = it)) { _, _ -> } }
+                    ModuleSwitchRow("Ombor va mahsulotlar", biz.inventoryEnabled) { vm.saveBusiness(biz.copy(inventoryEnabled = it)) { _, _ -> } }
+                    ModuleSwitchRow("Xizmatlar katalogi", biz.servicesEnabled) { vm.saveBusiness(biz.copy(servicesEnabled = it)) { _, _ -> } }
+                    ModuleSwitchRow("Qarzlar moduli", biz.debtsEnabled) { vm.saveBusiness(biz.copy(debtsEnabled = it)) { _, _ -> } }
+                    ModuleSwitchRow("Xodimlar va rollar", biz.employeesEnabled) { vm.saveBusiness(biz.copy(employeesEnabled = it)) { _, _ -> } }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ModuleSwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MainText)
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }

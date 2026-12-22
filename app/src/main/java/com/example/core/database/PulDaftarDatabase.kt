@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -13,6 +15,12 @@ import androidx.room.RoomDatabase
         BranchEntity::class,
         WalletEntity::class,
         TransactionEntity::class,
+        BudgetEntity::class,
+        SavingsGoalEntity::class,
+        SavingsContributionEntity::class,
+        RecurringTransactionEntity::class,
+        CustomCategoryEntity::class,
+        ServiceItemEntity::class,
         ProductEntity::class,
         StockBatchEntity::class,
         StockMovementEntity::class,
@@ -29,7 +37,7 @@ import androidx.room.RoomDatabase
         AuditLogEntity::class,
         SyncQueueEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class PulDaftarDatabase : RoomDatabase() {
@@ -39,13 +47,141 @@ abstract class PulDaftarDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: PulDaftarDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive columns added to existing tables
+                db.execSQL("ALTER TABLE businesses ADD COLUMN operatingMode TEXT NOT NULL DEFAULT 'RETAIL_POS'")
+                db.execSQL("ALTER TABLE businesses ADD COLUMN posEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE businesses ADD COLUMN inventoryEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE businesses ADD COLUMN servicesEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE businesses ADD COLUMN debtsEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE businesses ADD COLUMN employeesEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE businesses ADD COLUMN isActive INTEGER NOT NULL DEFAULT 1")
+
+                db.execSQL("ALTER TABLE wallets ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE wallets ADD COLUMN isArchived INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE roles ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE roles ADD COLUMN branchScope TEXT NOT NULL DEFAULT 'ASSIGNED'")
+                db.execSQL("ALTER TABLE roles ADD COLUMN dataVisibility TEXT NOT NULL DEFAULT 'OWN_BRANCH'")
+                db.execSQL("ALTER TABLE roles ADD COLUMN approvalLimit INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE roles ADD COLUMN isActive INTEGER NOT NULL DEFAULT 1")
+
+                db.execSQL("ALTER TABLE employees ADD COLUMN employeeCode TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE employees ADD COLUMN assignedBranchIdsCsv TEXT NOT NULL DEFAULT ''")
+
+                // New Phase 1 & 2 tables
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS personal_budgets (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        ownerId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        categoryName TEXT,
+                        limitAmount INTEGER NOT NULL,
+                        periodMonth TEXT NOT NULL,
+                        currency TEXT NOT NULL,
+                        isActive INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_personal_budgets_ownerId ON personal_budgets(ownerId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_personal_budgets_periodMonth ON personal_budgets(periodMonth)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS savings_goals (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        ownerId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        targetAmount INTEGER NOT NULL,
+                        targetDate INTEGER,
+                        currency TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        notes TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_savings_goals_ownerId ON savings_goals(ownerId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS savings_contributions (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        idempotencyKey TEXT NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        goalId TEXT NOT NULL,
+                        walletId TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        amount INTEGER NOT NULL,
+                        note TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_savings_contributions_idempotencyKey ON savings_contributions(idempotencyKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_savings_contributions_goalId ON savings_contributions(goalId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_savings_contributions_ownerId ON savings_contributions(ownerId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS recurring_transactions (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        ownerId TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        businessId TEXT,
+                        walletId TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        amount INTEGER NOT NULL,
+                        description TEXT NOT NULL,
+                        frequency TEXT NOT NULL,
+                        nextRunAt INTEGER NOT NULL,
+                        lastRunPeriodKey TEXT,
+                        isActive INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_recurring_transactions_ownerId ON recurring_transactions(ownerId)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS custom_categories (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        ownerId TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        businessId TEXT,
+                        type TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        iconKey TEXT NOT NULL,
+                        isActive INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_custom_categories_ownerId ON custom_categories(ownerId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_custom_categories_scope ON custom_categories(scope)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS service_items (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        businessId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        price INTEGER NOT NULL,
+                        durationMinutes INTEGER NOT NULL,
+                        description TEXT NOT NULL,
+                        isActive INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_service_items_businessId ON service_items(businessId)")
+            }
+        }
+
         fun getInstance(context: Context): PulDaftarDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     PulDaftarDatabase::class.java,
                     "puldaftar_v2.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
