@@ -200,7 +200,7 @@ func (s *Service) RequestOTP(ctx context.Context, phoneRaw, purposeRaw, deviceID
 			if pendingCodeEnc == "" {
 				return sms.ErrIdempotencyConflict
 			}
-			decrypted, err := DecryptPendingOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, pendingCodeEnc)
+			decrypted, err := DecryptPendingOTPCode(s.otpSecret(), phoneDigits, canonPurpose, pendingCodeEnc)
 			if err != nil {
 				return sms.ErrIdempotencyConflict
 			}
@@ -286,8 +286,8 @@ func (s *Service) RequestOTP(ctx context.Context, phoneRaw, purposeRaw, deviceID
 		if err != nil {
 			return err
 		}
-		codeHash := HashOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, genCode)
-		encPending, err := EncryptPendingOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, genCode)
+		codeHash := HashOTPCode(s.otpSecret(), phoneDigits, canonPurpose, genCode)
+		encPending, err := EncryptPendingOTPCode(s.otpSecret(), phoneDigits, canonPurpose, genCode)
 		if err != nil {
 			return fmt.Errorf("failed to protect pending otp code: %w", err)
 		}
@@ -386,6 +386,17 @@ func (s *Service) ConfirmActionWithOTP(ctx context.Context, phoneRaw, code strin
 	return s.verifyOTPWithAttemptCommit(ctx, phoneRaw, "CONFIRM", code, true)
 }
 
+// ConfirmActionWithOTPForUser binds action confirmation strictly to the authenticated user's phone on file.
+func (s *Service) ConfirmActionWithOTPForUser(ctx context.Context, userID, code string) error {
+	var phone string
+	if err := s.db.Pool.QueryRow(ctx, `
+		SELECT COALESCE(phone, '') FROM users WHERE id = $1 AND status = 'ACTIVE'
+	`, userID).Scan(&phone); err != nil || strings.TrimSpace(phone) == "" {
+		return ErrOTPInvalidPhone
+	}
+	return s.verifyOTPWithAttemptCommit(ctx, phone, "CONFIRM", code, true)
+}
+
 func (s *Service) verifyOTPWithAttemptCommit(ctx context.Context, phoneRaw, purposeRaw, code string, consume bool) error {
 	var failedChallengeID string
 	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
@@ -458,7 +469,7 @@ func (s *Service) checkAndConsumeOTPTx(ctx context.Context, tx pgx.Tx, phoneRaw,
 	if strings.HasPrefix(codeHash, "$2a$") || strings.HasPrefix(codeHash, "$2b$") {
 		matched = VerifyPassword(code, codeHash)
 	} else {
-		matched = VerifyOTPCode(s.cfg.JWTSecret, phoneDigits, canonPurpose, code, codeHash)
+		matched = VerifyOTPCode(s.otpSecret(), phoneDigits, canonPurpose, code, codeHash)
 	}
 	if !matched {
 		return id, ErrOTPInvalidCode
@@ -507,8 +518,8 @@ func (s *Service) CompletePhoneRegistration(ctx context.Context, fullName, phone
 			return txErr
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO users (id, full_name, phone, password_hash, has_password, status)
-			VALUES ($1, $2, $3, $4, TRUE, 'ACTIVE')
+			INSERT INTO users (id, full_name, phone, phone_verified, password_hash, has_password, status)
+			VALUES ($1, $2, $3, TRUE, $4, TRUE, 'ACTIVE')
 		`, userID, fullName, e164, passHash); err != nil {
 			return fmt.Errorf("create user (duplicate phone?): %w", err)
 		}
@@ -616,25 +627,32 @@ func (s *Service) LoginWithOTP(ctx context.Context, phoneRaw, otpCode, deviceNam
 }
 
 func (s *Service) ResetPassword(ctx context.Context, contact, otpCode, newPassword, ip, reqID string) error {
+	trimmed := strings.TrimSpace(contact)
+	if trimmed == "" || strings.Contains(trimmed, "@") {
+		return ErrOTPInvalidPhone
+	}
+	phoneDigits := NormalizePhoneDigits(trimmed)
+	if !reDigitsOnly.MatchString(phoneDigits) {
+		return ErrOTPInvalidPhone
+	}
+	normPhone := "+" + phoneDigits
 	hash, err := HashPassword(newPassword)
 	if err != nil {
 		return err
 	}
-	normPhone := NormalizePhone(contact)
-	normEmail := NormalizeEmail(contact)
 	var userID string
 	var failedChallengeID string
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		var txErr error
-		failedChallengeID, txErr = s.checkAndConsumeOTPTx(ctx, tx, contact, "RESET", otpCode, true)
+		failedChallengeID, txErr = s.checkAndConsumeOTPTx(ctx, tx, phoneDigits, "RESET", otpCode, true)
 		if txErr != nil {
 			return txErr
 		}
 		if err := tx.QueryRow(ctx, `
-			UPDATE users SET password_hash = $1, has_password = TRUE, updated_at = NOW()
-			WHERE (phone = $2 AND $2 != '') OR (LOWER(email) = $3 AND $3 != '')
+			UPDATE users SET password_hash = $1, has_password = TRUE, failed_login_attempts = 0, locked_until = NULL, updated_at = NOW()
+			WHERE phone = $2
 			RETURNING id
-		`, hash, normPhone, normEmail).Scan(&userID); err != nil {
+		`, hash, normPhone).Scan(&userID); err != nil {
 			return errors.New("user not found")
 		}
 		if _, err := tx.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
@@ -657,6 +675,13 @@ func (s *Service) ResetPassword(ctx context.Context, contact, otpCode, newPasswo
 		}
 	}
 	return err
+}
+
+func (s *Service) otpSecret() string {
+	if s.cfg.OTPSecret != "" {
+		return s.cfg.OTPSecret
+	}
+	return s.cfg.JWTSecret
 }
 
 func trimMax(s string, max int) string {

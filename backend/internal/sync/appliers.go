@@ -238,10 +238,58 @@ func applyEntityTx(ctx context.Context, tx pgx.Tx, userID string, scope string, 
 	}
 }
 
+func requireBusinessBranch(ctx context.Context, tx pgx.Tx, businessID, branchID string) error {
+	var ok bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM branches WHERE id = $1 AND business_id = $2)`, branchID, businessID).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: branch does not belong to business", ErrInvalidPayload)
+	}
+	return nil
+}
+
+func requireBusinessEntity(ctx context.Context, tx pgx.Tx, table, id, businessID string) error {
+	var query string
+	switch table {
+	case "products":
+		query = `SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND business_id = $2)`
+	case "stock_batches":
+		query = `SELECT EXISTS(SELECT 1 FROM stock_batches WHERE id = $1 AND business_id = $2)`
+	case "sales":
+		query = `SELECT EXISTS(SELECT 1 FROM sales WHERE id = $1 AND business_id = $2)`
+	case "purchases":
+		query = `SELECT EXISTS(SELECT 1 FROM purchases WHERE id = $1 AND business_id = $2)`
+	case "contacts":
+		query = `SELECT EXISTS(SELECT 1 FROM contacts WHERE id = $1 AND business_id = $2)`
+	case "service_items":
+		query = `SELECT EXISTS(SELECT 1 FROM service_items WHERE id = $1 AND business_id = $2)`
+	default:
+		return fmt.Errorf("%w: unsupported fk verification table", ErrInvalidPayload)
+	}
+	var ok bool
+	if err := tx.QueryRow(ctx, query, id, businessID).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: referenced %s record not found in business", ErrInvalidPayload, table)
+	}
+	return nil
+}
+
 func applyWallet(ctx context.Context, tx pgx.Tx, userID, scope string, businessID *string, id, op string, version int64, m map[string]any) error {
 	if op == "DELETE" || op == "VOID" {
-		_, err := tx.Exec(ctx, `UPDATE wallets SET is_archived = TRUE, is_active = FALSE, version = $2, updated_at = NOW() WHERE id = $1 AND ($3 = 'BUSINESS' OR owner_id = $4)`, id, version, scope, userID)
-		return err
+		tag, err := tx.Exec(ctx, `
+			UPDATE wallets SET is_archived = TRUE, is_active = FALSE, version = $2, updated_at = NOW()
+			WHERE id = $1 AND (($3 = 'PERSONAL' AND owner_id = $4) OR ($3 = 'BUSINESS' AND business_id = $5))
+		`, id, version, scope, userID, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: wallet not found or not owned", ErrInvalidPayload)
+		}
+		return nil
 	}
 	name := strField(m, "name")
 	if name == "" {
@@ -258,23 +306,53 @@ func applyWallet(ctx context.Context, tx pgx.Tx, userID, scope string, businessI
 	var branchID *string
 	if b := strField(m, "branchId", "branch_id"); b != "" && businessID != nil {
 		rb := resolveUUID(*businessID+":BRANCH", b)
+		if err := requireBusinessBranch(ctx, tx, *businessID, rb); err != nil {
+			return err
+		}
 		branchID = &rb
 	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO wallets (id, scope, owner_id, business_id, branch_id, name, wallet_type, currency, opening_balance, description, is_archived, is_active, version, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOT $11, $12, NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			name = EXCLUDED.name,
-			wallet_type = EXCLUDED.wallet_type,
-			description = EXCLUDED.description,
-			is_archived = EXCLUDED.is_archived,
-			is_active = EXCLUDED.is_active,
-			version = GREATEST(wallets.version, EXCLUDED.version),
+	if op == "CREATE" {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO wallets (id, scope, owner_id, business_id, branch_id, name, wallet_type, currency, opening_balance, description, is_archived, is_active, version, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOT $11, $12, NOW())
+		`, id, scope, userID, businessID, branchID, name, wType, currency, opening, desc, archived, version)
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE wallets SET
+			name = $5,
+			wallet_type = $6,
+			description = $7,
+			is_archived = $8,
+			is_active = NOT $8,
+			version = GREATEST(version, $9),
 			updated_at = NOW()
-		WHERE ($2 = 'PERSONAL' AND wallets.owner_id = $3)
-		   OR ($2 = 'BUSINESS' AND wallets.business_id = $4)
-	`, id, scope, userID, businessID, branchID, name, wType, currency, opening, desc, archived, version)
-	return err
+		WHERE id = $1 AND (($2 = 'PERSONAL' AND owner_id = $3) OR ($2 = 'BUSINESS' AND business_id = $4))
+	`, id, scope, userID, businessID, name, wType, desc, archived, version)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: wallet not found or not owned", ErrInvalidPayload)
+	}
+	return nil
+}
+
+func verifyWalletOwnership(ctx context.Context, tx pgx.Tx, scope, userID string, businessID *string, walletID string) error {
+	var owns bool
+	var err error
+	if scope == "PERSONAL" {
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id = $1 AND scope = 'PERSONAL' AND owner_id = $2)`, walletID, userID).Scan(&owns)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id = $1 AND scope = 'BUSINESS' AND business_id = $2)`, walletID, businessID).Scan(&owns)
+	}
+	if err != nil {
+		return err
+	}
+	if !owns {
+		return fmt.Errorf("%w: wallet not found or not owned in scope", ErrInvalidPayload)
+	}
+	return nil
 }
 
 func applyTransaction(ctx context.Context, tx pgx.Tx, userID, scope string, businessID *string, id, op string, version int64, m map[string]any) error {
@@ -306,32 +384,46 @@ func applyTransaction(ctx context.Context, tx pgx.Tx, userID, scope string, busi
 	walletID := resolveUUID(scopePrefix+":WALLET", walletRaw)
 	if scope == "PERSONAL" {
 		walletID = resolveUUID(userID+":PERSONAL_WALLET", walletRaw)
-		var owns bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id = $1 AND scope = 'PERSONAL' AND owner_id = $2)`, walletID, userID).Scan(&owns); err != nil {
-			return err
-		}
-		if !owns {
-			return fmt.Errorf("%w: personal wallet not found or not owned", ErrInvalidPayload)
-		}
 	}
-	var targetWalletID *string
-	if tw := strField(m, "targetWalletId", "target_wallet_id"); tw != "" {
-		rtw := resolveUUID(scopePrefix+":WALLET", tw)
-		if scope == "PERSONAL" {
-			rtw = resolveUUID(userID+":PERSONAL_WALLET", tw)
-		}
-		targetWalletID = &rtw
+	if err := verifyWalletOwnership(ctx, tx, scope, userID, businessID, walletID); err != nil {
+		return err
 	}
-	var branchID *string
-	if b := strField(m, "branchId", "branch_id"); b != "" && businessID != nil {
-		rb := resolveUUID(*businessID+":BRANCH", b)
-		branchID = &rb
-	}
+
 	txType := strings.ToUpper(strDefault(strField(m, "type", "txType", "tx_type"), "EXPENSE"))
 	switch txType {
 	case "INCOME", "EXPENSE", "TRANSFER", "ADJUSTMENT", "REFUND", "OPENING_BALANCE":
 	default:
 		return fmt.Errorf("%w: invalid txType %s", ErrInvalidPayload, txType)
+	}
+
+	var targetWalletID *string
+	tw := strField(m, "targetWalletId", "target_wallet_id")
+	if txType == "TRANSFER" {
+		if tw == "" {
+			return fmt.Errorf("%w: targetWalletId is required for TRANSFER", ErrInvalidPayload)
+		}
+		rtw := resolveUUID(scopePrefix+":WALLET", tw)
+		if scope == "PERSONAL" {
+			rtw = resolveUUID(userID+":PERSONAL_WALLET", tw)
+		}
+		if rtw == walletID {
+			return fmt.Errorf("%w: cannot transfer to the same wallet", ErrInvalidPayload)
+		}
+		if err := verifyWalletOwnership(ctx, tx, scope, userID, businessID, rtw); err != nil {
+			return err
+		}
+		targetWalletID = &rtw
+	} else if tw != "" {
+		return fmt.Errorf("%w: targetWalletId is only valid for TRANSFER", ErrInvalidPayload)
+	}
+
+	var branchID *string
+	if b := strField(m, "branchId", "branch_id"); b != "" && businessID != nil {
+		rb := resolveUUID(*businessID+":BRANCH", b)
+		if err := requireBusinessBranch(ctx, tx, *businessID, rb); err != nil {
+			return err
+		}
+		branchID = &rb
 	}
 	category := strDefault(strField(m, "category"), "Umumiy")
 	currency := strDefault(strField(m, "currency"), "UZS")
@@ -339,28 +431,51 @@ func applyTransaction(ctx context.Context, tx pgx.Tx, userID, scope string, busi
 	party := strField(m, "partyName", "party_name")
 	idem := strDefault(strField(m, "idempotencyKey", "idempotency_key"), "sync:"+id)
 	status := strings.ToUpper(strDefault(strField(m, "status"), "COMPLETED"))
+	if status != "COMPLETED" && status != "PENDING" && status != "VOIDED" {
+		return fmt.Errorf("%w: invalid transaction status %s", ErrInvalidPayload, status)
+	}
 	occurredAt := timeField(m, "occurredAt", "occurred_at")
 
-	_, err := tx.Exec(ctx, `
-		INSERT INTO financial_transactions (id, idempotency_key, scope, business_id, branch_id, wallet_id, target_wallet_id, tx_type, category, amount, currency, description, party_name, status, created_by, occurred_at, version, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			category = EXCLUDED.category,
-			description = EXCLUDED.description,
-			party_name = EXCLUDED.party_name,
-			status = EXCLUDED.status,
-			version = GREATEST(financial_transactions.version, EXCLUDED.version),
+	if op == "CREATE" {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO financial_transactions (id, idempotency_key, scope, business_id, branch_id, wallet_id, target_wallet_id, tx_type, category, amount, currency, description, party_name, status, created_by, occurred_at, version, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, NOW())
+		`, id, idem, scope, businessID, branchID, walletID, targetWalletID, txType, category, amount, currency, desc, party, status, userID, occurredAt, version)
+		return err
+	}
+	// Never allow UPDATE to silently drop amount changes or resurrect a VOIDED transaction.
+	tag, err := tx.Exec(ctx, `
+		UPDATE financial_transactions SET
+			category = $4,
+			amount = $5,
+			description = $6,
+			party_name = $7,
+			status = $8,
+			version = GREATEST(version, $9),
 			updated_at = NOW()
-		WHERE (financial_transactions.scope = 'PERSONAL' AND financial_transactions.created_by = $15)
-		   OR (financial_transactions.scope = 'BUSINESS' AND financial_transactions.business_id = $4)
-	`, id, idem, scope, businessID, branchID, walletID, targetWalletID, txType, category, amount, currency, desc, party, status, userID, occurredAt, version)
-	return err
+		WHERE id = $1
+		  AND status <> 'VOIDED'
+		  AND ((scope = 'PERSONAL' AND created_by = $2) OR (scope = 'BUSINESS' AND business_id = $3))
+	`, id, userID, businessID, category, amount, desc, party, status, version)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: transaction not found, not owned, or already voided", ErrInvalidPayload)
+	}
+	return nil
 }
 
 func applyProduct(ctx context.Context, tx pgx.Tx, businessID, id, op string, version int64, m map[string]any) error {
 	if op == "DELETE" || op == "VOID" {
-		_, err := tx.Exec(ctx, `UPDATE products SET is_active = FALSE, version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE products SET is_active = FALSE, version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: product not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	name := strField(m, "name")
 	if name == "" {
@@ -371,31 +486,37 @@ func applyProduct(ctx context.Context, tx pgx.Tx, businessID, id, op string, ver
 	if pPrice < 0 || sPrice < 0 {
 		return fmt.Errorf("%w: product prices cannot be negative", ErrInvalidPayload)
 	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO products (id, business_id, name, sku, barcode, category, description, purchase_price, selling_price, unit, min_stock, track_expiry, is_active, version, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			name = EXCLUDED.name,
-			sku = EXCLUDED.sku,
-			barcode = EXCLUDED.barcode,
-			category = EXCLUDED.category,
-			description = EXCLUDED.description,
-			purchase_price = EXCLUDED.purchase_price,
-			selling_price = EXCLUDED.selling_price,
-			unit = EXCLUDED.unit,
-			min_stock = EXCLUDED.min_stock,
-			track_expiry = EXCLUDED.track_expiry,
-			is_active = EXCLUDED.is_active,
-			version = GREATEST(products.version, EXCLUDED.version),
-			updated_at = NOW()
-		WHERE products.business_id = $2
+	if op == "CREATE" {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO products (id, business_id, name, sku, barcode, category, description, purchase_price, selling_price, unit, min_stock, track_expiry, is_active, version, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
+		`, id, businessID, name, strField(m, "sku"), strField(m, "barcode"),
+			strDefault(strField(m, "category"), "Umumiy"), strField(m, "description"),
+			pPrice, sPrice, strDefault(strField(m, "unit"), "dona"),
+			floatFieldDefault(m, 5, "minStock", "min_stock"),
+			boolField(m, "trackExpiry", "track_expiry"),
+			boolFieldDefault(m, true, "isActive", "is_active"), version)
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE products SET
+			name = $3, sku = $4, barcode = $5, category = $6, description = $7,
+			purchase_price = $8, selling_price = $9, unit = $10, min_stock = $11,
+			track_expiry = $12, is_active = $13, version = GREATEST(version, $14), updated_at = NOW()
+		WHERE id = $1 AND business_id = $2
 	`, id, businessID, name, strField(m, "sku"), strField(m, "barcode"),
 		strDefault(strField(m, "category"), "Umumiy"), strField(m, "description"),
 		pPrice, sPrice, strDefault(strField(m, "unit"), "dona"),
 		floatFieldDefault(m, 5, "minStock", "min_stock"),
 		boolField(m, "trackExpiry", "track_expiry"),
 		boolFieldDefault(m, true, "isActive", "is_active"), version)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: product not found in business", ErrInvalidPayload)
+	}
+	return nil
 }
 
 func applyStockBatch(ctx context.Context, tx pgx.Tx, businessID, id, op string, version int64, m map[string]any) error {
@@ -403,6 +524,14 @@ func applyStockBatch(ctx context.Context, tx pgx.Tx, businessID, id, op string, 
 	branchRaw := strField(m, "branchId", "branch_id")
 	if productRaw == "" || branchRaw == "" {
 		return fmt.Errorf("%w: productId and branchId required", ErrInvalidPayload)
+	}
+	branchID := resolveUUID(businessID+":BRANCH", branchRaw)
+	productID := resolveUUID(businessID+":PRODUCT", productRaw)
+	if err := requireBusinessBranch(ctx, tx, businessID, branchID); err != nil {
+		return err
+	}
+	if err := requireBusinessEntity(ctx, tx, "products", productID, businessID); err != nil {
+		return err
 	}
 	qtyInit := floatFieldDefault(m, 0, "qtyInitial", "qty_initial", "quantity")
 	qtyRem := floatFieldDefault(m, qtyInit, "qtyRemaining", "qty_remaining")
@@ -427,7 +556,7 @@ func applyStockBatch(ctx context.Context, tx pgx.Tx, businessID, id, op string, 
 			version = GREATEST(stock_batches.version, EXCLUDED.version),
 			updated_at = NOW()
 		WHERE stock_batches.business_id = $2
-	`, id, businessID, resolveUUID(businessID+":BRANCH", branchRaw), resolveUUID(businessID+":PRODUCT", productRaw),
+	`, id, businessID, branchID, productID,
 		strDefault(strField(m, "batchCode", "batch_code"), "BATCH-"+id[:8]),
 		qtyInit, qtyRem, intField(m, "purchaseCost", "purchase_cost"),
 		strField(m, "supplierName", "supplier_name"), deref(mfg), deref(expiry), version)
@@ -441,9 +570,20 @@ func applyStockMovement(ctx context.Context, tx pgx.Tx, userID, businessID, id s
 	if productRaw == "" || branchRaw == "" || qty <= 0 {
 		return fmt.Errorf("%w: productId, branchId and positive quantity required", ErrInvalidPayload)
 	}
+	branchID := resolveUUID(businessID+":BRANCH", branchRaw)
+	productID := resolveUUID(businessID+":PRODUCT", productRaw)
+	if err := requireBusinessBranch(ctx, tx, businessID, branchID); err != nil {
+		return err
+	}
+	if err := requireBusinessEntity(ctx, tx, "products", productID, businessID); err != nil {
+		return err
+	}
 	var batchID *string
 	if b := strField(m, "batchId", "batch_id"); b != "" {
 		rb := resolveUUID(businessID+":STOCK_BATCH", b)
+		if err := requireBusinessEntity(ctx, tx, "stock_batches", rb, businessID); err != nil {
+			return err
+		}
 		batchID = &rb
 	}
 	idem := strDefault(strField(m, "idempotencyKey", "idempotency_key"), "sync:"+id)
@@ -451,7 +591,7 @@ func applyStockMovement(ctx context.Context, tx pgx.Tx, userID, businessID, id s
 		INSERT INTO stock_movements (id, idempotency_key, business_id, branch_id, product_id, batch_id, movement_type, quantity, unit_cost, ref_type, note, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (idempotency_key) DO NOTHING
-	`, id, idem, businessID, resolveUUID(businessID+":BRANCH", branchRaw), resolveUUID(businessID+":PRODUCT", productRaw),
+	`, id, idem, businessID, branchID, productID,
 		batchID, strings.ToUpper(strDefault(strField(m, "movementType", "movement_type"), "ADJUSTMENT")),
 		qty, intField(m, "unitCost", "unit_cost"), strField(m, "refType", "ref_type"), strField(m, "note"), userID)
 	return err
@@ -463,41 +603,63 @@ func applySale(ctx context.Context, tx pgx.Tx, userID, businessID, id, op string
 		if op == "DELETE" {
 			status = "CANCELLED"
 		}
-		_, err := tx.Exec(ctx, `UPDATE sales SET status = $2, version = $3, updated_at = NOW() WHERE id = $1 AND business_id = $4`, id, status, version, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE sales SET status = $2, version = $3, updated_at = NOW() WHERE id = $1 AND business_id = $4`, id, status, version, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: sale not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	branchRaw := strField(m, "branchId", "branch_id")
 	total := intField(m, "totalAmount", "total_amount")
 	if branchRaw == "" || total < 0 {
 		return fmt.Errorf("%w: branchId and non-negative totalAmount required", ErrInvalidPayload)
 	}
+	branchID := resolveUUID(businessID+":BRANCH", branchRaw)
+	if err := requireBusinessBranch(ctx, tx, businessID, branchID); err != nil {
+		return err
+	}
 	var custID *string
 	if c := strField(m, "customerId", "customer_id"); c != "" {
 		rc := resolveUUID(businessID+":CONTACT", c)
+		if err := requireBusinessEntity(ctx, tx, "contacts", rc, businessID); err != nil {
+			return err
+		}
 		custID = &rc
 	}
 	idem := strDefault(strField(m, "idempotencyKey", "idempotency_key"), "sync:"+id)
-	_, err := tx.Exec(ctx, `
-		INSERT INTO sales (id, idempotency_key, receipt_no, business_id, branch_id, cashier_id, customer_id, customer_name, subtotal, discount_amount, tax_amount, total_amount, paid_amount, remaining_debt, payment_method, status, notes, version, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			status = EXCLUDED.status,
-			paid_amount = EXCLUDED.paid_amount,
-			remaining_debt = EXCLUDED.remaining_debt,
-			notes = EXCLUDED.notes,
-			version = GREATEST(sales.version, EXCLUDED.version),
-			updated_at = NOW()
-		WHERE sales.business_id = $4
-	`, id, idem, strDefault(strField(m, "receiptNo", "receipt_no"), "REC-"+id[:8]),
-		businessID, resolveUUID(businessID+":BRANCH", branchRaw), userID, custID,
-		strField(m, "customerName", "customer_name"),
-		intFieldDefault(m, total, "subtotal"), intField(m, "discountAmount", "discount_amount"),
-		intField(m, "taxAmount", "tax_amount"), total, intField(m, "paidAmount", "paid_amount"),
-		intField(m, "remainingDebt", "remaining_debt"),
-		strDefault(strField(m, "paymentMethod", "payment_method"), "CASH"),
-		strings.ToUpper(strDefault(strField(m, "status"), "COMPLETED")),
+	if op == "CREATE" {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO sales (id, idempotency_key, receipt_no, business_id, branch_id, cashier_id, customer_id, customer_name, subtotal, discount_amount, tax_amount, total_amount, paid_amount, remaining_debt, payment_method, status, notes, version, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW())
+		`, id, idem, strDefault(strField(m, "receiptNo", "receipt_no"), "REC-"+id[:8]),
+			businessID, branchID, userID, custID,
+			strField(m, "customerName", "customer_name"),
+			intFieldDefault(m, total, "subtotal"), intField(m, "discountAmount", "discount_amount"),
+			intField(m, "taxAmount", "tax_amount"), total, intField(m, "paidAmount", "paid_amount"),
+			intField(m, "remainingDebt", "remaining_debt"),
+			strDefault(strField(m, "paymentMethod", "payment_method"), "CASH"),
+			strings.ToUpper(strDefault(strField(m, "status"), "COMPLETED")),
+			strField(m, "notes"), version)
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE sales SET
+			status = $3, paid_amount = $4, remaining_debt = $5, notes = $6,
+			version = GREATEST(version, $7), updated_at = NOW()
+		WHERE id = $1 AND business_id = $2
+	`, id, businessID, strings.ToUpper(strDefault(strField(m, "status"), "COMPLETED")),
+		intField(m, "paidAmount", "paid_amount"), intField(m, "remainingDebt", "remaining_debt"),
 		strField(m, "notes"), version)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: sale not found in business", ErrInvalidPayload)
+	}
+	return nil
 }
 
 func applySaleItem(ctx context.Context, tx pgx.Tx, businessID, id string, m map[string]any) error {
@@ -507,48 +669,77 @@ func applySaleItem(ctx context.Context, tx pgx.Tx, businessID, id string, m map[
 	if saleRaw == "" || productRaw == "" || qty <= 0 {
 		return fmt.Errorf("%w: saleId, productId, and positive quantity required", ErrInvalidPayload)
 	}
+	saleID := resolveUUID(businessID+":SALE", saleRaw)
+	productID := resolveUUID(businessID+":PRODUCT", productRaw)
+	if err := requireBusinessEntity(ctx, tx, "sales", saleID, businessID); err != nil {
+		return err
+	}
+	if err := requireBusinessEntity(ctx, tx, "products", productID, businessID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, purchase_cost, line_total)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (id) DO NOTHING
-	`, id, resolveUUID(businessID+":SALE", saleRaw), resolveUUID(businessID+":PRODUCT", productRaw),
+	`, id, saleID, productID,
 		qty, intField(m, "unitPrice", "unit_price"), intField(m, "purchaseCost", "purchase_cost"), intField(m, "lineTotal", "line_total"))
 	return err
 }
 
 func applyPurchase(ctx context.Context, tx pgx.Tx, userID, businessID, id, op string, version int64, m map[string]any) error {
 	if op == "VOID" || op == "DELETE" {
-		_, err := tx.Exec(ctx, `UPDATE purchases SET status = 'VOIDED', version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE purchases SET status = 'VOIDED', version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: purchase not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	branchRaw := strField(m, "branchId", "branch_id")
 	if branchRaw == "" {
 		return fmt.Errorf("%w: branchId required for purchase", ErrInvalidPayload)
 	}
+	branchID := resolveUUID(businessID+":BRANCH", branchRaw)
+	if err := requireBusinessBranch(ctx, tx, businessID, branchID); err != nil {
+		return err
+	}
 	var supID *string
 	if s := strField(m, "supplierId", "supplier_id"); s != "" {
 		rs := resolveUUID(businessID+":CONTACT", s)
+		if err := requireBusinessEntity(ctx, tx, "contacts", rs, businessID); err != nil {
+			return err
+		}
 		supID = &rs
 	}
 	idem := strDefault(strField(m, "idempotencyKey", "idempotency_key"), "sync:"+id)
 	total := intField(m, "totalAmount", "total_amount")
-	_, err := tx.Exec(ctx, `
-		INSERT INTO purchases (id, idempotency_key, business_id, branch_id, supplier_id, supplier_name, subtotal, discount_amount, total_amount, paid_amount, payable_amount, status, notes, created_by, version, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			paid_amount = EXCLUDED.paid_amount,
-			payable_amount = EXCLUDED.payable_amount,
-			status = EXCLUDED.status,
-			notes = EXCLUDED.notes,
-			version = GREATEST(purchases.version, EXCLUDED.version),
-			updated_at = NOW()
-		WHERE purchases.business_id = $3
-	`, id, idem, businessID, resolveUUID(businessID+":BRANCH", branchRaw), supID,
-		strDefault(strField(m, "supplierName", "supplier_name"), "Yetkazib beruvchi"),
-		intFieldDefault(m, total, "subtotal"), intField(m, "discountAmount", "discount_amount"),
-		total, intField(m, "paidAmount", "paid_amount"), intField(m, "payableAmount", "payable_amount"),
-		strings.ToUpper(strDefault(strField(m, "status"), "PAID")), strField(m, "notes"), userID, version)
-	return err
+	if op == "CREATE" {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO purchases (id, idempotency_key, business_id, branch_id, supplier_id, supplier_name, subtotal, discount_amount, total_amount, paid_amount, payable_amount, status, notes, created_by, version, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW())
+		`, id, idem, businessID, branchID, supID,
+			strDefault(strField(m, "supplierName", "supplier_name"), "Yetkazib beruvchi"),
+			intFieldDefault(m, total, "subtotal"), intField(m, "discountAmount", "discount_amount"),
+			total, intField(m, "paidAmount", "paid_amount"), intField(m, "payableAmount", "payable_amount"),
+			strings.ToUpper(strDefault(strField(m, "status"), "PAID")), strField(m, "notes"), userID, version)
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE purchases SET
+			paid_amount = $3, payable_amount = $4, status = $5, notes = $6,
+			version = GREATEST(version, $7), updated_at = NOW()
+		WHERE id = $1 AND business_id = $2
+	`, id, businessID, intField(m, "paidAmount", "paid_amount"), intField(m, "payableAmount", "payable_amount"),
+		strings.ToUpper(strDefault(strField(m, "status"), "PAID")), strField(m, "notes"), version)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: purchase not found in business", ErrInvalidPayload)
+	}
+	return nil
 }
 
 func applyPurchaseItem(ctx context.Context, tx pgx.Tx, businessID, id string, m map[string]any) error {
@@ -558,11 +749,19 @@ func applyPurchaseItem(ctx context.Context, tx pgx.Tx, businessID, id string, m 
 	if purRaw == "" || prodRaw == "" || qty <= 0 {
 		return fmt.Errorf("%w: purchaseId, productId, and positive quantity required", ErrInvalidPayload)
 	}
+	purchaseID := resolveUUID(businessID+":PURCHASE", purRaw)
+	productID := resolveUUID(businessID+":PRODUCT", prodRaw)
+	if err := requireBusinessEntity(ctx, tx, "purchases", purchaseID, businessID); err != nil {
+		return err
+	}
+	if err := requireBusinessEntity(ctx, tx, "products", productID, businessID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO purchase_items (id, purchase_id, product_id, product_name, quantity, unit_cost, expiry_date, line_total)
 		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7,'')::date, $8)
 		ON CONFLICT (id) DO NOTHING
-	`, id, resolveUUID(businessID+":PURCHASE", purRaw), resolveUUID(businessID+":PRODUCT", prodRaw),
+	`, id, purchaseID, productID,
 		strDefault(strField(m, "productName", "product_name"), "Mahsulot"), qty,
 		intField(m, "unitCost", "unit_cost"), strField(m, "expiryDate", "expiry_date"), intField(m, "lineTotal", "line_total"))
 	return err
@@ -570,8 +769,14 @@ func applyPurchaseItem(ctx context.Context, tx pgx.Tx, businessID, id string, m 
 
 func applyContact(ctx context.Context, tx pgx.Tx, businessID, entityType, id, op string, version int64, m map[string]any) error {
 	if op == "DELETE" || op == "VOID" {
-		_, err := tx.Exec(ctx, `DELETE FROM contacts WHERE id = $1 AND business_id = $2`, id, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `DELETE FROM contacts WHERE id = $1 AND business_id = $2`, id, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: contact not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	name := strField(m, "name")
 	if name == "" {
@@ -604,13 +809,23 @@ func applyContact(ctx context.Context, tx pgx.Tx, businessID, entityType, id, op
 
 func applyDebt(ctx context.Context, tx pgx.Tx, businessID, id, op string, version int64, m map[string]any) error {
 	if op == "VOID" || op == "DELETE" {
-		_, err := tx.Exec(ctx, `UPDATE debts SET status = 'CANCELLED', version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE debts SET status = 'CANCELLED', version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: debt not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	branchRaw := strField(m, "branchId", "branch_id")
 	orig := intField(m, "originalAmount", "original_amount", "amount")
 	if branchRaw == "" || orig <= 0 {
 		return fmt.Errorf("%w: branchId and positive originalAmount required", ErrInvalidPayload)
+	}
+	branchID := resolveUUID(businessID+":BRANCH", branchRaw)
+	if err := requireBusinessBranch(ctx, tx, businessID, branchID); err != nil {
+		return err
 	}
 	debtType := strings.ToUpper(strDefault(strField(m, "debtType", "debt_type", "type"), "RECEIVABLE"))
 	if debtType != "RECEIVABLE" && debtType != "PAYABLE" {
@@ -620,25 +835,36 @@ func applyDebt(ctx context.Context, tx pgx.Tx, businessID, id, op string, versio
 	var partyID *string
 	if p := strField(m, "partyId", "party_id"); p != "" {
 		rp := resolveUUID(businessID+":CONTACT", p)
+		if err := requireBusinessEntity(ctx, tx, "contacts", rp, businessID); err != nil {
+			return err
+		}
 		partyID = &rp
 	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO debts (id, business_id, branch_id, party_id, party_name, party_type, debt_type, original_amount, due_date, status, ref_type, description, currency, version, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, $14, NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			status = EXCLUDED.status,
-			due_date = EXCLUDED.due_date,
-			description = EXCLUDED.description,
-			version = GREATEST(debts.version, EXCLUDED.version),
-			updated_at = NOW()
-		WHERE debts.business_id = $2
-	`, id, businessID, resolveUUID(businessID+":BRANCH", branchRaw), partyID,
-		strDefault(strField(m, "partyName", "party_name"), "Mijoz"),
-		strDefault(strField(m, "partyType", "party_type"), "CUSTOMER"),
-		debtType, orig, due, strings.ToUpper(strDefault(strField(m, "status"), "OPEN")),
-		strField(m, "refType", "ref_type"), strField(m, "description"),
-		strDefault(strField(m, "currency"), "UZS"), version)
-	return err
+	if op == "CREATE" {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO debts (id, business_id, branch_id, party_id, party_name, party_type, debt_type, original_amount, due_date, status, ref_type, description, currency, version, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, $14, NOW())
+		`, id, businessID, branchID, partyID,
+			strDefault(strField(m, "partyName", "party_name"), "Mijoz"),
+			strDefault(strField(m, "partyType", "party_type"), "CUSTOMER"),
+			debtType, orig, due, strings.ToUpper(strDefault(strField(m, "status"), "OPEN")),
+			strField(m, "refType", "ref_type"), strField(m, "description"),
+			strDefault(strField(m, "currency"), "UZS"), version)
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE debts SET
+			status = $3, due_date = $4::date, description = $5,
+			version = GREATEST(version, $6), updated_at = NOW()
+		WHERE id = $1 AND business_id = $2
+	`, id, businessID, strings.ToUpper(strDefault(strField(m, "status"), "OPEN")), due, strField(m, "description"), version)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: debt not found in business", ErrInvalidPayload)
+	}
+	return nil
 }
 
 func applyDebtRepayment(ctx context.Context, tx pgx.Tx, userID, businessID, id string, m map[string]any) error {
@@ -666,8 +892,14 @@ func applyDebtRepayment(ctx context.Context, tx pgx.Tx, userID, businessID, id s
 
 func applyServiceItem(ctx context.Context, tx pgx.Tx, businessID, id, op string, version int64, m map[string]any) error {
 	if op == "DELETE" || op == "VOID" {
-		_, err := tx.Exec(ctx, `UPDATE service_items SET is_active = FALSE, version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE service_items SET is_active = FALSE, version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: service item not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	name := strField(m, "name")
 	if name == "" {
@@ -700,48 +932,78 @@ func applyServiceItem(ctx context.Context, tx pgx.Tx, businessID, id, op string,
 
 func applyServiceOrder(ctx context.Context, tx pgx.Tx, userID, businessID, id, op string, version int64, m map[string]any) error {
 	if op == "VOID" || op == "DELETE" {
-		_, err := tx.Exec(ctx, `UPDATE service_orders SET status = 'CANCELLED', version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE service_orders SET status = 'CANCELLED', version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: service order not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	branchRaw := strField(m, "branchId", "branch_id")
 	if branchRaw == "" {
 		return fmt.Errorf("%w: branchId required for service order", ErrInvalidPayload)
 	}
+	branchID := resolveUUID(businessID+":BRANCH", branchRaw)
+	if err := requireBusinessBranch(ctx, tx, businessID, branchID); err != nil {
+		return err
+	}
 	var svcID *string
 	if s := strField(m, "serviceId", "service_id"); s != "" {
 		rs := resolveUUID(businessID+":SERVICE_ITEM", s)
+		if err := requireBusinessEntity(ctx, tx, "service_items", rs, businessID); err != nil {
+			return err
+		}
 		svcID = &rs
 	}
 	var custID *string
 	if c := strField(m, "customerId", "customer_id"); c != "" {
 		rc := resolveUUID(businessID+":CONTACT", c)
+		if err := requireBusinessEntity(ctx, tx, "contacts", rc, businessID); err != nil {
+			return err
+		}
 		custID = &rc
 	}
 	status := strings.ToUpper(strDefault(strField(m, "status"), "OPEN"))
 	idem := strDefault(strField(m, "idempotencyKey", "idempotency_key"), "sync:"+id)
-	_, err := tx.Exec(ctx, `
-		INSERT INTO service_orders (id, idempotency_key, business_id, branch_id, service_id, service_name, customer_id, customer_name, total_amount, paid_amount, status, notes, created_by, completed_at, version, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $11 = 'COMPLETED' THEN NOW() ELSE NULL END, $14, NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			status = EXCLUDED.status,
-			paid_amount = EXCLUDED.paid_amount,
-			notes = EXCLUDED.notes,
-			completed_at = CASE WHEN EXCLUDED.status = 'COMPLETED' THEN COALESCE(service_orders.completed_at, NOW()) ELSE service_orders.completed_at END,
-			version = GREATEST(service_orders.version, EXCLUDED.version),
-			updated_at = NOW()
-		WHERE service_orders.business_id = $3
-	`, id, idem, businessID, resolveUUID(businessID+":BRANCH", branchRaw), svcID,
-		strDefault(strField(m, "serviceName", "service_name"), "Xizmat"), custID,
-		strDefault(strField(m, "customerName", "customer_name"), "Mijoz"),
-		intField(m, "totalAmount", "total_amount"), intField(m, "paidAmount", "paid_amount"),
-		status, strField(m, "notes"), userID, version)
-	return err
+	if op == "CREATE" {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO service_orders (id, idempotency_key, business_id, branch_id, service_id, service_name, customer_id, customer_name, total_amount, paid_amount, status, notes, created_by, completed_at, version, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $11 = 'COMPLETED' THEN NOW() ELSE NULL END, $14, NOW())
+		`, id, idem, businessID, branchID, svcID,
+			strDefault(strField(m, "serviceName", "service_name"), "Xizmat"), custID,
+			strDefault(strField(m, "customerName", "customer_name"), "Mijoz"),
+			intField(m, "totalAmount", "total_amount"), intField(m, "paidAmount", "paid_amount"),
+			status, strField(m, "notes"), userID, version)
+		return err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE service_orders SET
+			status = $3, paid_amount = $4, notes = $5,
+			completed_at = CASE WHEN $3 = 'COMPLETED' THEN COALESCE(completed_at, NOW()) ELSE completed_at END,
+			version = GREATEST(version, $6), updated_at = NOW()
+		WHERE id = $1 AND business_id = $2
+	`, id, businessID, status, intField(m, "paidAmount", "paid_amount"), strField(m, "notes"), version)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: service order not found in business", ErrInvalidPayload)
+	}
+	return nil
 }
 
 func applyBranch(ctx context.Context, tx pgx.Tx, businessID, id, op string, version int64, m map[string]any) error {
 	if op == "DELETE" || op == "VOID" {
-		_, err := tx.Exec(ctx, `UPDATE branches SET is_active = FALSE, version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE branches SET is_active = FALSE, version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: branch not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	name := strField(m, "name")
 	if name == "" {
@@ -788,8 +1050,14 @@ func applyBusiness(ctx context.Context, tx pgx.Tx, businessID, op string, versio
 
 func applyMembership(ctx context.Context, tx pgx.Tx, businessID, id, op string, version int64, m map[string]any) error {
 	if op == "DELETE" || op == "VOID" {
-		_, err := tx.Exec(ctx, `UPDATE business_memberships SET status = 'INACTIVE', version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE business_memberships SET status = 'INACTIVE', version = $2, updated_at = NOW() WHERE id = $1 AND business_id = $3`, id, version, businessID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("%w: employee membership not found in business", ErrInvalidPayload)
+		}
+		return nil
 	}
 	// Update employee metadata safely; never permit client sync to escalate role_id arbitrarily.
 	tag, err := tx.Exec(ctx, `

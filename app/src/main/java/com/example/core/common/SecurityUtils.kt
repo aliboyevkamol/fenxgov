@@ -12,8 +12,10 @@ import javax.crypto.spec.PBEKeySpec
  * Never logs or exposes plaintext passwords or raw tokens.
  */
 object SecurityUtils {
-    private const val ITERATIONS = 120_000
+    private const val ITERATIONS_SHA256 = 120_000
+    private const val ITERATIONS_SHA1 = 180_000
     private const val KEY_LENGTH_BITS = 256
+    private const val SHA1_PREFIX = "v1sha1:"
     private val random = SecureRandom()
 
     fun generateSalt(): String {
@@ -23,17 +25,37 @@ object SecurityUtils {
     }
 
     fun hashPassword(password: String, saltBase64: String): String {
-        val salt = decodeBase64(saltBase64)
-        val spec = PBEKeySpec(password.toCharArray(), salt, ITERATIONS, KEY_LENGTH_BITS)
-        val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val hash = skf.generateSecret(spec).encoded
-        spec.clearPassword()
-        return encodeBase64(hash)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            derivePbkdf2(password, saltBase64, "PBKDF2WithHmacSHA256", ITERATIONS_SHA256)
+        } else {
+            SHA1_PREFIX + derivePbkdf2(password, saltBase64, "PBKDF2WithHmacSHA1", ITERATIONS_SHA1)
+        }
     }
 
     fun verifyPassword(password: String, saltBase64: String, expectedHash: String): Boolean {
-        val actual = hashPassword(password, saltBase64)
+        val actual = if (expectedHash.startsWith(SHA1_PREFIX)) {
+            SHA1_PREFIX + derivePbkdf2(password, saltBase64, "PBKDF2WithHmacSHA1", ITERATIONS_SHA1)
+        } else {
+            derivePbkdf2(password, saltBase64, "PBKDF2WithHmacSHA256", ITERATIONS_SHA256)
+        }
         return MessageDigest.isEqual(actual.toByteArray(Charsets.UTF_8), expectedHash.toByteArray(Charsets.UTF_8))
+    }
+
+    internal fun hashPasswordWithAlgorithm(password: String, saltBase64: String, sha1Fallback: Boolean): String {
+        return if (sha1Fallback) {
+            SHA1_PREFIX + derivePbkdf2(password, saltBase64, "PBKDF2WithHmacSHA1", ITERATIONS_SHA1)
+        } else {
+            derivePbkdf2(password, saltBase64, "PBKDF2WithHmacSHA256", ITERATIONS_SHA256)
+        }
+    }
+
+    private fun derivePbkdf2(password: String, saltBase64: String, algorithm: String, iterations: Int): String {
+        val salt = decodeBase64(saltBase64)
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, KEY_LENGTH_BITS)
+        val skf = SecretKeyFactory.getInstance(algorithm)
+        val hash = skf.generateSecret(spec).encoded
+        spec.clearPassword()
+        return encodeBase64(hash)
     }
 
     fun generateOtpCode(): String = (100000 + random.nextInt(900000)).toString()

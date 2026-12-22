@@ -31,15 +31,80 @@ func ClaimsFromContext(ctx context.Context) (auth.Claims, bool) {
 	return v, ok
 }
 
+var (
+	trustedProxyMu   sync.RWMutex
+	trustedProxyNets []*net.IPNet
+)
+
+// SetTrustedProxies configures proxy IPs or CIDRs whose X-Forwarded-For headers may be trusted.
+// Passing an empty slice disables X-Forwarded-For trust completely (uses RemoteAddr only).
+func SetTrustedProxies(entries []string) {
+	nets := make([]*net.IPNet, 0, len(entries))
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if _, cidr, err := net.ParseCIDR(entry); err == nil {
+			nets = append(nets, cidr)
+			continue
+		}
+		if ip := net.ParseIP(entry); ip != nil {
+			bits := 128
+			if ip4 := ip.To4(); ip4 != nil {
+				ip = ip4
+				bits = 32
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	trustedProxyMu.Lock()
+	trustedProxyNets = nets
+	trustedProxyMu.Unlock()
+}
+
+func isTrustedProxy(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	trustedProxyMu.RLock()
+	defer trustedProxyMu.RUnlock()
+	for _, n := range trustedProxyNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClientIP extracts the caller IP without trusting spoofed X-Forwarded-For headers from untrusted peers.
 func ClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		remoteHost = strings.TrimSpace(r.RemoteAddr)
 	}
-	return host
+	if !isTrustedProxy(remoteHost) {
+		return remoteHost
+	}
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return remoteHost
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		candidate := strings.TrimSpace(parts[i])
+		if candidate == "" {
+			continue
+		}
+		if net.ParseIP(candidate) == nil {
+			return remoteHost
+		}
+		if !isTrustedProxy(candidate) {
+			return candidate
+		}
+	}
+	return remoteHost
 }
 
 func WriteError(w http.ResponseWriter, status int, code, msg string) {

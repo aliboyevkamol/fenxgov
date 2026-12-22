@@ -192,6 +192,15 @@ func (s *Service) ProcessBatch(ctx context.Context, userID string, ops []Operati
 				return idErr
 			}
 
+			// 3b. Serialize concurrent mutations for the same entity in this scope.
+			lockKey := scope + ":" + userID + ":" + entityType + ":" + entityID
+			if scope == "BUSINESS" && resolvedBizID != nil {
+				lockKey = scope + ":" + *resolvedBizID + ":" + entityType + ":" + entityID
+			}
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
+				return err
+			}
+
 			// 4. Version conflict detection — compare against latest accepted operation for this entity within the same scope.
 			var maxServerVer int64
 			var serverPayload []byte
@@ -214,17 +223,18 @@ func (s *Service) ProcessBatch(ctx context.Context, userID string, ops []Operati
 			if verErr != nil && !errors.Is(verErr, pgx.ErrNoRows) {
 				return verErr
 			}
-			if verErr == nil && ver < maxServerVer {
+			isMutationConflict := verErr == nil && (ver < maxServerVer || (ver == maxServerVer && operation != "CREATE"))
+			if isMutationConflict {
 				if _, err := tx.Exec(ctx, `
 					INSERT INTO sync_conflicts (idempotency_key, user_id, business_id, entity_type, entity_id, client_payload, server_payload, reason)
 					VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 				`, key, userID, resolvedBizID, entityType, entityID, payload, serverPayload,
-					fmt.Sprintf("Client version %d is behind server version %d", ver, maxServerVer)); err != nil {
+					fmt.Sprintf("Client version %d conflicts with server version %d", ver, maxServerVer)); err != nil {
 					return err
 				}
 				if err := tx.QueryRow(ctx, `
 					INSERT INTO sync_operations (idempotency_key, user_id, business_id, scope, entity_type, entity_id, operation, client_version, payload_json, status, server_message)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'CONFLICT', 'Stale client version preserved for safe review')
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'CONFLICT', 'Conflicting client version preserved for safe review')
 					RETURNING seq
 				`, key, userID, resolvedBizID, scope, entityType, entityID, operation, ver, payload).Scan(&txSeq); err != nil {
 					return err
@@ -278,27 +288,96 @@ func (s *Service) ChangesSince(ctx context.Context, userID string, sinceSeq int6
 		limit = 100
 	}
 	rows, err := s.db.Pool.Query(ctx, `
-		SELECT so.seq, so.idempotency_key, so.scope, so.business_id, so.entity_type, so.entity_id, so.operation, so.client_version, so.payload_json, so.processed_at
+		SELECT so.seq, so.idempotency_key, so.user_id::text, so.scope, so.business_id, so.entity_type, so.entity_id,
+		       so.operation, so.client_version, so.payload_json, so.processed_at,
+		       COALESCE(b.owner_id = $1, FALSE) AS is_owner,
+		       COALESCE(r.data_visibility, '') AS data_visibility
 		FROM sync_operations so
+		LEFT JOIN businesses b ON b.id = so.business_id
 		LEFT JOIN business_memberships m ON m.business_id = so.business_id AND m.user_id = $1 AND m.status = 'ACTIVE'
+		LEFT JOIN roles r ON r.id = m.role_id AND r.is_active = TRUE
 		WHERE so.seq > $2 AND so.status = 'ACCEPTED'
-		  AND ((so.scope = 'PERSONAL' AND so.user_id = $1) OR (so.scope = 'BUSINESS' AND m.user_id = $1))
+		  AND (
+		      (so.scope = 'PERSONAL' AND so.user_id = $1)
+		      OR (so.scope = 'BUSINESS' AND (b.owner_id = $1 OR m.user_id = $1))
+		  )
 		ORDER BY so.seq ASC
 		LIMIT $3
 	`, userID, sinceSeq, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]ChangeItem, 0)
+	type rawChange struct {
+		item           ChangeItem
+		opUserID       string
+		dataVisibility string
+		isOwner        bool
+	}
+	raw := make([]rawChange, 0)
 	for rows.Next() {
-		var c ChangeItem
-		if err := rows.Scan(&c.Seq, &c.IdempotencyKey, &c.Scope, &c.BusinessID, &c.EntityType, &c.EntityID, &c.Operation, &c.ClientVersion, &c.PayloadJSON, &c.ProcessedAt); err != nil {
+		var rc rawChange
+		if err := rows.Scan(&rc.item.Seq, &rc.item.IdempotencyKey, &rc.opUserID, &rc.item.Scope, &rc.item.BusinessID, &rc.item.EntityType, &rc.item.EntityID, &rc.item.Operation, &rc.item.ClientVersion, &rc.item.PayloadJSON, &rc.item.ProcessedAt, &rc.isOwner, &rc.dataVisibility); err != nil {
 			return nil, err
+		}
+		raw = append(raw, rc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+
+	out := make([]ChangeItem, 0, len(raw))
+	for _, rc := range raw {
+		c := rc.item
+		if c.Scope == "BUSINESS" && !rc.isOwner && c.BusinessID != nil {
+			if strings.EqualFold(rc.dataVisibility, "OWN_RECORDS") && rc.opUserID != userID {
+				continue
+			}
+			perm := viewPermissionForEntity(c.EntityType)
+			branchRaw, _, bErr := extractBranchAndAmount(c.EntityType, c.PayloadJSON)
+			var branchUUID *string
+			if bErr == nil && branchRaw != nil && strings.TrimSpace(*branchRaw) != "" {
+				bu := resolveUUID(*c.BusinessID+":BRANCH", *branchRaw)
+				branchUUID = &bu
+			}
+			if _, err := s.biz.AuthorizeWithBranch(ctx, userID, *c.BusinessID, branchUUID, perm); err != nil {
+				continue
+			}
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+func viewPermissionForEntity(entityType string) string {
+	switch strings.ToUpper(strings.TrimSpace(entityType)) {
+	case "WALLET":
+		return "finance.wallets_view"
+	case "TRANSACTION", "BUSINESS_TRANSACTION":
+		return "finance.income_view"
+	case "PRODUCT":
+		return "products.view"
+	case "STOCK_BATCH", "STOCK_MOVEMENT":
+		return "inventory.view"
+	case "SALE", "SALE_ITEM":
+		return "sales.view"
+	case "PURCHASE", "PURCHASE_ITEM":
+		return "purchases.view"
+	case "CONTACT":
+		return "customers.view"
+	case "DEBT", "DEBT_REPAYMENT":
+		return "debts.view"
+	case "SERVICE_ITEM", "SERVICE_ORDER":
+		return "sales.view"
+	case "EMPLOYEE":
+		return "employees.view"
+	case "BRANCH":
+		return "branches.view"
+	case "BUSINESS":
+		return "settings.manage"
+	default:
+		return "dashboard.view"
+	}
 }
 
 func (s *Service) Status(ctx context.Context, userID string) (map[string]any, error) {

@@ -19,7 +19,11 @@ object TokenCrypto {
     private const val KEY_ALIAS = "puldaftar_session_aes_key"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val ENC_PREFIX = "enc:v1:"
+    private const val TEST_PREFIX = "test-plain:"
     private const val GCM_TAG_BITS = 128
+
+    private fun isTestEnvironment(): Boolean =
+        Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
 
     fun encrypt(plaintext: String): String {
         if (plaintext.isEmpty()) return ""
@@ -34,18 +38,25 @@ object TokenCrypto {
             System.arraycopy(iv, 0, combined, 1, iv.size)
             System.arraycopy(ciphertext, 0, combined, 1 + iv.size, ciphertext.size)
             ENC_PREFIX + encodeBase64(combined)
-        } catch (_: Throwable) {
-            // Only hit in non-device environments (e.g., Robolectric JVM tests without AndroidKeyStore).
-            plaintext
+        } catch (e: Throwable) {
+            if (isTestEnvironment()) {
+                TEST_PREFIX + plaintext
+            } else {
+                throw IllegalStateException("AndroidKeyStore encryption failed; refusing to store plaintext token", e)
+            }
         }
     }
 
     fun decrypt(stored: String): String {
         if (stored.isEmpty()) return ""
-        if (!stored.startsWith(ENC_PREFIX)) return stored
+        if (stored.startsWith(TEST_PREFIX)) {
+            return if (isTestEnvironment()) stored.removePrefix(TEST_PREFIX) else ""
+        }
+        if (!stored.startsWith(ENC_PREFIX)) return ""
         return try {
             val raw = decodeBase64(stored.removePrefix(ENC_PREFIX))
             val ivLen = raw[0].toInt() and 0xFF
+            if (ivLen <= 0 || 1 + ivLen >= raw.size) return ""
             val iv = raw.copyOfRange(1, 1 + ivLen)
             val ciphertext = raw.copyOfRange(1 + ivLen, raw.size)
             val key = getOrCreateKey()

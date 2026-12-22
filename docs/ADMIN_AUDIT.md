@@ -1,7 +1,20 @@
-# PulDaftar 2.0 — Admin Panel Audit
+# PulDaftar 2.0 — Admin Panel Audit (Next.js)
 
-| Issue ID | Severity | Affected Module / File | Root Cause | User Impact | Technical Impact | Required Fix | Verification Method | Status |
-|---|---|---|---|---|---|---|---|---|
-| ADM-001 | P0 | `admin/` | Missing `package.json`, `tsconfig.json`, `next.config.mjs`, `app/layout.tsx`, `app/globals.css`. | Admin panel cannot install, lint, typecheck, or build. | Undeployable web module. | Add complete Next.js 15 + TypeScript + Tailwind config. | Config & TS verification. | PARTIAL (implemented; external runtime check pending) |
-| ADM-002 | P0 | `admin/app/page.tsx` | Login form displayed static notice with no real `/api/v1/admin/auth/login` or logout/session flow. | Admins cannot authenticate or fetch real platform stats. | Placeholder UI. | Implement real Bearer-token-in-memory admin auth + protected API fetches to `/api/v1/admin/*` (no `localStorage` tokens, no hardcoded password). | Code review + build verification. | PARTIAL (implemented; external runtime check pending) |
-| ADM-003 | P1 | `admin/app/page.tsx` | Users, Businesses, and Audit Logs tabs showed static auth messages without tables, search, pagination, or safe suspend/reactivate actions. | No operational admin workflows. | Incomplete management UI. | Implement full Users, Businesses, Audit Logs views wired to real Go API endpoints with personal finance exclusion notice. | Code review + build verification. | PARTIAL (implemented; external runtime check pending) |
+- **Location**: `admin/`
+- **Files inspected**: `admin/app/page.tsx` (678 lines), `admin/next.config.mjs` (20 lines)
+- **Build / Typecheck Status**: **BLOCKED (`admin/node_modules` absent in container)**
+
+## 1. Positive Findings
+
+- **Privacy Boundary**: Admin backend endpoints (`/api/v1/admin/*`) return platform aggregates and operational metadata only; personal finance balances, transactions, and personal sync payloads are explicitly excluded.
+- **Token Storage**: Admin JWT is kept in memory only (not persisted in `localStorage` or `sessionStorage`), avoiding persistent XSS token theft.
+- **Security Headers**: `next.config.mjs` sets `poweredByHeader: false`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+- **No Mock Data**: UI displays real API responses and explicit errors.
+
+## 2. Gaps & Follow-Up Recommendations
+
+1. **Dependencies & Build**: Run `npm ci && npx tsc --noEmit && npm run build` inside `admin/` in CI or staging.
+2. **CSP Header**: Add a strict `Content-Security-Policy` header in `admin/next.config.mjs` (allowing only self and the configured backend API origin).
+3. **Pagination / Filtering / Export**: Add explicit server-driven pagination controls on user, business, branch, conflict, and audit tables before large-scale production traffic.
+4. **Admin Session Expiry UX**: Verify automatic redirect to login screen with clear message on `401 ADMIN_SESSION_REVOKED`.
+5. **Admin MFA / IP Allowlist**: Consider TOTP MFA and reverse-proxy IP allowlisting for platform admin accounts before public exposure.

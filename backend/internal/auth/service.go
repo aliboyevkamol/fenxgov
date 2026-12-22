@@ -78,21 +78,17 @@ func (s *Service) Register(ctx context.Context, fullName, phone, email, password
 	if fullName == "" {
 		return TokenPair{}, errors.New("fullName is required")
 	}
-	if normPhone == "" && normEmail == "" {
-		return TokenPair{}, errors.New("phone or email is required")
+	if normEmail == "" {
+		return TokenPair{}, errors.New("email is required; use /api/v1/auth/otp/register for phone registration")
 	}
 	hash, err := HashPassword(password)
 	if err != nil {
 		return TokenPair{}, err
 	}
 
-	var phonePtr, emailPtr *string
-	if normPhone != "" {
-		phonePtr = &normPhone
-	}
-	if normEmail != "" {
-		emailPtr = &normEmail
-	}
+	// Never persist an unverified phone number during email signup (prevents claiming a victim's phone).
+	var emailPtr *string
+	emailPtr = &normEmail
 
 	userID := uuid.NewString()
 	sessionID := uuid.NewString()
@@ -105,11 +101,11 @@ func (s *Service) Register(ctx context.Context, fullName, phone, email, password
 
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO users (id, full_name, phone, email, password_hash, status)
-			VALUES ($1, $2, $3, $4, $5, 'ACTIVE')
-		`, userID, fullName, phonePtr, emailPtr, hash)
+			INSERT INTO users (id, full_name, phone, email, email_verified, phone_verified, password_hash, status)
+			VALUES ($1, $2, NULL, $3, FALSE, FALSE, $4, 'ACTIVE')
+		`, userID, fullName, emailPtr, hash)
 		if err != nil {
-			return fmt.Errorf("create user (duplicate phone/email?): %w", err)
+			return fmt.Errorf("create user (duplicate email?): %w", err)
 		}
 		// Always provision isolated PERSONAL wallets first; business creation is strictly optional.
 		if _, err := tx.Exec(ctx, `
@@ -152,20 +148,37 @@ func (s *Service) Login(ctx context.Context, contact, password, deviceName, ip, 
 
 	var userID, fullName, hash, status string
 	var hasPassword bool
+	var failedAttempts int
+	var lockedUntil *time.Time
 	err := s.db.Pool.QueryRow(ctx, `
-		SELECT id, full_name, password_hash, status, has_password
+		SELECT id, full_name, password_hash, status, has_password, failed_login_attempts, locked_until
 		FROM users
 		WHERE (phone = $1 AND $1 != '') OR (LOWER(email) = $2 AND $2 != '')
 		LIMIT 1
-	`, normPhone, normEmail).Scan(&userID, &fullName, &hash, &status, &hasPassword)
+	`, normPhone, normEmail).Scan(&userID, &fullName, &hash, &status, &hasPassword, &failedAttempts, &lockedUntil)
 	if err != nil {
 		return TokenPair{}, errors.New("invalid credentials")
 	}
 	if status != "ACTIVE" {
 		return TokenPair{}, errors.New("account is suspended")
 	}
+	if lockedUntil != nil && time.Now().UTC().Before(*lockedUntil) {
+		return TokenPair{}, errors.New("account temporarily locked due to repeated failed attempts")
+	}
 	if !hasPassword || !VerifyPassword(password, hash) {
+		_, _ = s.db.Pool.Exec(ctx, `
+			UPDATE users
+			SET failed_login_attempts = failed_login_attempts + 1,
+			    locked_until = CASE WHEN failed_login_attempts + 1 >= 5 THEN NOW() + INTERVAL '15 minutes' ELSE locked_until END,
+			    updated_at = NOW()
+			WHERE id = $1
+		`, userID)
 		return TokenPair{}, errors.New("invalid credentials")
+	}
+	if failedAttempts > 0 || lockedUntil != nil {
+		_, _ = s.db.Pool.Exec(ctx, `
+			UPDATE users SET failed_login_attempts = 0, locked_until = NULL, updated_at = NOW() WHERE id = $1
+		`, userID)
 	}
 
 	sessionID := uuid.NewString()
@@ -210,26 +223,32 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, ip string) (TokenPa
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		var expiresAt time.Time
 		var revokedAt *time.Time
+		var currentHash string
 		if err := tx.QueryRow(ctx, `
-			SELECT s.id, s.user_id, s.expires_at, s.revoked_at, u.full_name
+			SELECT s.id, s.user_id, s.refresh_token_hash, s.expires_at, s.revoked_at, u.full_name
 			FROM user_sessions s
 			JOIN users u ON u.id = s.user_id
 			WHERE s.refresh_token_hash = $1 AND u.status = 'ACTIVE'
 			FOR UPDATE
-		`, oldHash).Scan(&sessionID, &userID, &expiresAt, &revokedAt, &fullName); err != nil {
-			// Detect replay of an already-rotated refresh token and revoke the entire session family.
+		`, oldHash).Scan(&sessionID, &userID, &currentHash, &expiresAt, &revokedAt, &fullName); err != nil {
+			// Detect replay of ANY previously rotated refresh token (history table or previous_token_hash)
+			// and COMMIT the entire session-family revocation + audit entry before returning ErrInvalidToken.
 			var familyID, victimUserID string
-			if reuseErr := tx.QueryRow(ctx, `
-				SELECT COALESCE(refresh_family_id, id)::text, user_id::text
-				FROM user_sessions
-				WHERE previous_token_hash = $1
+			reuseErr := tx.QueryRow(ctx, `
+				SELECT COALESCE(s.refresh_family_id, s.id)::text, s.user_id::text
+				FROM user_sessions s
+				LEFT JOIN refresh_token_history h ON h.session_id = s.id
+				WHERE s.previous_token_hash = $1 OR h.token_hash = $1
 				LIMIT 1
-			`, oldHash).Scan(&familyID, &victimUserID); reuseErr == nil {
-				_, _ = tx.Exec(ctx, `
+			`, oldHash).Scan(&familyID, &victimUserID)
+			if reuseErr == nil {
+				if _, revErr := tx.Exec(ctx, `
 					UPDATE user_sessions SET revoked_at = NOW()
 					WHERE (refresh_family_id::text = $1 OR id::text = $1) AND revoked_at IS NULL
-				`, familyID)
-				_ = audit.RecordTx(ctx, tx, audit.Entry{
+				`, familyID); revErr != nil {
+					return revErr
+				}
+				if audErr := audit.RecordTx(ctx, tx, audit.Entry{
 					ActorID:    &victimUserID,
 					ActorType:  "SYSTEM",
 					Action:     "REFRESH_TOKEN_REUSE_DETECTED",
@@ -237,15 +256,26 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, ip string) (TokenPa
 					EntityID:   familyID,
 					Summary:    "Reused rotated refresh token; revoked entire session family",
 					IPAddress:  ip,
-				})
+				}); audErr != nil {
+					return audErr
+				}
 				reuseDetected = true
+				// Return nil so WithTx COMMITS the revocation and audit entry!
+				return nil
 			}
 			return ErrInvalidToken
 		}
 		if revokedAt != nil || time.Now().UTC().After(expiresAt) {
 			return ErrExpiredToken
 		}
-		// Atomic refresh token rotation keeping previous_token_hash for reuse detection
+		// Archive old hash into full rotation history before rotating
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO refresh_token_history (session_id, token_hash)
+			VALUES ($1, $2)
+			ON CONFLICT (token_hash) DO NOTHING
+		`, sessionID, currentHash); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
 			UPDATE user_sessions
 			SET previous_token_hash = refresh_token_hash,
@@ -258,10 +288,10 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, ip string) (TokenPa
 		return err
 	})
 	if err != nil {
-		if reuseDetected {
-			return TokenPair{}, ErrInvalidToken
-		}
 		return TokenPair{}, err
+	}
+	if reuseDetected {
+		return TokenPair{}, ErrInvalidToken
 	}
 	return s.signPair(userID, sessionID, fullName, newRefresh)
 }
@@ -595,7 +625,9 @@ func (s *Service) AdminLogin(ctx context.Context, email, password, ip, reqID str
 	`, sessionID, adminID, HashTokenSHA256(token), ip, exp); err != nil {
 		return "", "", time.Time{}, err
 	}
-	_, _ = s.db.Pool.Exec(ctx, `UPDATE platform_admins SET last_login_at = NOW() WHERE id = $1`, adminID)
+	if _, err := s.db.Pool.Exec(ctx, `UPDATE platform_admins SET last_login_at = NOW() WHERE id = $1`, adminID); err != nil {
+		return "", "", time.Time{}, fmt.Errorf("failed to update admin last_login_at: %w", err)
+	}
 	_ = audit.Record(ctx, s.db.Pool, audit.Entry{
 		ActorID:    &adminID,
 		ActorType:  "ADMIN",
@@ -607,6 +639,18 @@ func (s *Service) AdminLogin(ctx context.Context, email, password, ip, reqID str
 		RequestID:  reqID,
 	})
 	return token, fullName, exp, nil
+}
+
+func (s *Service) VerifyActiveUserSession(ctx context.Context, sessionID, userID string) bool {
+	var ok bool
+	err := s.db.Pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM user_sessions s
+			JOIN users u ON u.id = s.user_id
+			WHERE s.id = $1 AND s.user_id = $2 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.status = 'ACTIVE'
+		)
+	`, sessionID, userID).Scan(&ok)
+	return err == nil && ok
 }
 
 func (s *Service) VerifyActiveAdminSession(ctx context.Context, sessionID, adminID string) bool {

@@ -113,21 +113,32 @@ func (s *Service) RecordPersonalTransaction(ctx context.Context, userID string, 
 		t.Currency = "UZS"
 	}
 
+	txType := strings.ToUpper(strings.TrimSpace(t.Type))
+	if txType == "TRANSFER" {
+		if t.TargetWalletID == nil || strings.TrimSpace(*t.TargetWalletID) == "" {
+			return Transaction{}, errors.New("targetWalletId is required for TRANSFER")
+		}
+		if strings.TrimSpace(*t.TargetWalletID) == strings.TrimSpace(t.WalletID) {
+			return Transaction{}, errors.New("cannot transfer to the same wallet")
+		}
+	} else if t.TargetWalletID != nil && strings.TrimSpace(*t.TargetWalletID) != "" {
+		return Transaction{}, errors.New("targetWalletId is only allowed for TRANSFER")
+	} else {
+		t.TargetWalletID = nil
+	}
+
 	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := database.SetRLSUser(ctx, tx, userID); err != nil {
 			return err
 		}
-		// Enforce wallet ownership strictly server-side
+		// Enforce wallet ownership and active status strictly server-side
 		var ownsWallet bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id = $1 AND scope = 'PERSONAL' AND owner_id = $2)`, t.WalletID, userID).Scan(&ownsWallet); err != nil || !ownsWallet {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id = $1 AND scope = 'PERSONAL' AND owner_id = $2 AND is_archived = FALSE)`, t.WalletID, userID).Scan(&ownsWallet); err != nil || !ownsWallet {
 			return business.ErrForbidden
 		}
 		if t.TargetWalletID != nil {
-			if *t.TargetWalletID == t.WalletID {
-				return errors.New("cannot transfer to the same wallet")
-			}
 			var ownsTarget bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id = $1 AND scope = 'PERSONAL' AND owner_id = $2)`, *t.TargetWalletID, userID).Scan(&ownsTarget); err != nil || !ownsTarget {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id = $1 AND scope = 'PERSONAL' AND owner_id = $2 AND is_archived = FALSE)`, *t.TargetWalletID, userID).Scan(&ownsTarget); err != nil || !ownsTarget {
 				return business.ErrForbidden
 			}
 		}
@@ -135,7 +146,7 @@ func (s *Service) RecordPersonalTransaction(ctx context.Context, userID string, 
 			INSERT INTO financial_transactions (id, idempotency_key, scope, wallet_id, target_wallet_id, tx_type, category, amount, currency, description, status, created_by)
 			VALUES ($1, $2, 'PERSONAL', $3, $4, $5, $6, $7, $8, $9, 'COMPLETED', $10)
 			ON CONFLICT (idempotency_key) DO NOTHING
-		`, t.ID, t.IdempotencyKey, t.WalletID, t.TargetWalletID, strings.ToUpper(t.Type), t.Category, t.Amount, t.Currency, t.Description, userID)
+		`, t.ID, t.IdempotencyKey, t.WalletID, t.TargetWalletID, txType, t.Category, t.Amount, t.Currency, t.Description, userID)
 		if err != nil {
 			return err
 		}
@@ -208,9 +219,6 @@ func (s *Service) GetBusinessPnL(ctx context.Context, userID, businessID string)
 		return PnLReport{}, err
 	}
 	r.GrossProfit = r.TotalSales - r.TotalCOGS
-	if r.GrossProfit < 0 {
-		r.GrossProfit = 0
-	}
 	r.NetResult = r.GrossProfit - r.OperatingExpenses
 	return r, nil
 }

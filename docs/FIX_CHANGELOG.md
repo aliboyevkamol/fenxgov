@@ -1,0 +1,35 @@
+# PulDaftar 2.0 — Fix Changelog
+
+## 2026-12-22 — Master Security Hardening & Production Readiness Audit
+
+### Backend (Go)
+- **`backend/internal/config/config.go`**: Added `OTPSecret` (must be >= 32 chars and distinct from `JWT_SECRET` in production when provided) and `TrustedProxyCIDRs` CIDR/IP validation.
+- **`backend/internal/config/config_test.go`**: Added unit tests for `OTP_SECRET` separation/length and `TRUSTED_PROXY_CIDRS`.
+- **`backend/internal/middleware/middleware.go`**: Replaced blind `X-Forwarded-For` trust in `ClientIP` with right-to-left hop validation scoped to `SetTrustedProxies(...)`.
+- **`backend/internal/middleware/middleware_test.go`** *(new)*: Added unit tests for untrusted peer spoofing, trusted hop chain, and invalid `X-Forwarded-For` fallback.
+- **`backend/internal/auth/service.go`**:
+  - Email `Register` forces `phone = NULL` and rejects phone-only signup without OTP.
+  - `Login` enforces per-account lockout (5 failed attempts → 15 min lock).
+  - `Refresh` records prior hashes in `refresh_token_history`, detects replay across history + `previous_token_hash`, and **commits** family revocation + audit log before returning `ErrInvalidToken`.
+  - Added `VerifyActiveUserSession`.
+  - Checked SQL error on `AdminLogin` `last_login_at` update.
+- **`backend/internal/auth/otp.go`**: Added `otpSecret()`, rejected email/non-phone contacts in SMS OTP `ResetPassword`, added `ConfirmActionWithOTPForUser`, and set `phone_verified = TRUE` on OTP registration.
+- **`backend/internal/http/router.go`**: Applied `SetTrustedProxies`, enforced `VerifyActiveUserSession` in `requireUser`, and bound `handleOTPConfirm` strictly to `claims.Subject`.
+- **`backend/internal/business/service.go`**: Hardened `AuthorizeWithBranch` (fail-closed on omitted `branchId` for restricted employees + branch ownership check), checked `role_permissions` SQL error in `CreateRole`, added missing `fmt` import.
+- **`backend/internal/finance/service.go`**: Enforced `TRANSFER` `targetWalletId` rules and non-archived wallet ownership in `RecordPersonalTransaction`; removed negative gross profit clamping in `GetBusinessPnL`.
+- **`backend/internal/sync/service.go`**: Added per-entity `pg_advisory_xact_lock`, rejected equal-version overwrites on non-`CREATE` operations as `CONFLICT`, and added RBAC/branch/`OWN_RECORDS` filtering in `ChangesSince` (buffering rows before auth queries).
+- **`backend/internal/sync/appliers.go`**: Added `requireBusinessBranch`, `requireBusinessEntity`, and `verifyWalletOwnership` (personal + business); enforced `TRANSFER` invariants; separated strict `CREATE` vs `UPDATE` (blocking `VOIDED` resurrection and validating/updating transaction `amount`); checked `RowsAffected()` on all deletes/voids.
+
+### Database & Infrastructure
+- **`backend/migrations/006_security_rls_and_integrity.sql`** *(new)*: Additive, idempotent migration adding `phone_verified`, `email_verified`, `failed_login_attempts`, `locked_until`, `refresh_token_history`, `employee_invites`, `FORCE ROW LEVEL SECURITY` + `WITH CHECK` policies, and `NOT VALID` `chk_tx_transfer_target_wallet` constraint.
+- **`backend/.env.example`**: Documented `OTP_SECRET` and `TRUSTED_PROXY_CIDRS`.
+- **`docker-compose.yml`**: Replaced obsolete `SMS_PROVIDER`/`SMS_API_KEY` with `OTP_SECRET`, `TRUSTED_PROXY_CIDRS`, `DEVSMS_*`, `GOOGLE_CLIENT_IDS`, and `GOOGLE_JWKS_URL`.
+
+### Android (Kotlin / Compose)
+- **`app/src/main/java/com/example/core/common/SecurityUtils.kt`**: Fixed API 24–25 crash by adding `PBKDF2WithHmacSHA1` fallback (`v1sha1:`, 180k iterations) below API 26 while preserving SHA-256 hashes on API 26+.
+- **`app/src/main/java/com/example/core/common/TokenCrypto.kt`**: Restricted plaintext fallback strictly to Robolectric test harness (`test-plain:`); real devices fail closed on encryption failure and reject unprefixed plaintext.
+- **`app/src/main/java/com/example/feature/reports/ReportsSettingsScreens.kt`**: Added honest Uzbek notice below PIN/Biometric switches that app-lock gating is not yet enforced.
+- **`app/src/test/java/com/example/PulDaftarSecurityTest.kt`** *(new)*: Added 3 Robolectric tests covering `SecurityUtils` SHA-256/SHA-1 fallback and `TokenCrypto` fail-closed behavior.
+
+### Deliverables Added in `docs/`
+- `FULL_REPOSITORY_AUDIT.md`, `SECURITY_FINDINGS.md`, `ANDROID_AUDIT.md`, `BACKEND_AUDIT.md`, `DATABASE_AUDIT.md`, `ADMIN_AUDIT.md`, `FEATURE_FUNCTIONALITY_MATRIX.md`, `TEST_COVERAGE_REPORT.md`, `PRODUCTION_READINESS_REPORT.md`, `REMAINING_BLOCKERS.md`, `FIX_CHANGELOG.md`.

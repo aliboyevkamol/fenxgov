@@ -54,11 +54,20 @@ func NewRouter(
 		authRL: middleware.NewRateLimiter(20, time.Minute),
 	}
 
+	middleware.SetTrustedProxies(cfg.TrustedProxyCIDRs)
+
 	mux := http.NewServeMux()
 	secret := []byte(cfg.JWTSecret)
 
 	requireUser := func(h http.HandlerFunc) http.HandlerFunc {
-		return middleware.RequireJWT(secret, cfg.JWTIssuer, cfg.JWTAudience, "user", h)
+		return middleware.RequireJWT(secret, cfg.JWTIssuer, cfg.JWTAudience, "user", func(w http.ResponseWriter, r *http.Request) {
+			claims, ok := middleware.ClaimsFromContext(r.Context())
+			if !ok || !s.auth.VerifyActiveUserSession(r.Context(), claims.SessionID, claims.Subject) {
+				middleware.WriteError(w, http.StatusUnauthorized, "SESSION_REVOKED", "User session is invalid or revoked")
+				return
+			}
+			h(w, r)
+		})
 	}
 	requireAdmin := func(h http.HandlerFunc) http.HandlerFunc {
 		return middleware.RequireJWT(secret, cfg.JWTIssuer, cfg.JWTAudience, "admin", func(w http.ResponseWriter, r *http.Request) {
@@ -484,14 +493,14 @@ func (s *Server) handleOTPLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOTPConfirm(w http.ResponseWriter, r *http.Request) {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
 	var req struct {
-		Phone string `json:"phone"`
-		Code  string `json:"code"`
+		Code string `json:"code"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := s.auth.ConfirmActionWithOTP(r.Context(), req.Phone, req.Code); err != nil {
+	if err := s.auth.ConfirmActionWithOTPForUser(r.Context(), claims.Subject, req.Code); err != nil {
 		mapServiceErr(w, err)
 		return
 	}

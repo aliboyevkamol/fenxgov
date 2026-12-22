@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -14,11 +15,13 @@ type Config struct {
 	Port                   string
 	DatabaseURL            string
 	JWTSecret              string
+	OTPSecret              string
 	JWTIssuer              string
 	JWTAudience            string
 	AccessTokenTTL         time.Duration
 	RefreshTokenTTL        time.Duration
 	CORSAllowedOrigins     []string
+	TrustedProxyCIDRs      []string
 	AdminBootstrapEmail    string
 	AdminBootstrapPassword string
 	SMSProvider            string
@@ -46,11 +49,13 @@ func Load() (Config, error) {
 		Port:                   envOr("PORT", "8080"),
 		DatabaseURL:            strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		JWTSecret:              strings.TrimSpace(os.Getenv("JWT_SECRET")),
+		OTPSecret:              strings.TrimSpace(os.Getenv("OTP_SECRET")),
 		JWTIssuer:              envOr("JWT_ISSUER", "puldaftar-api"),
 		JWTAudience:            envOr("JWT_AUDIENCE", "puldaftar-clients"),
 		AccessTokenTTL:         time.Duration(envInt("ACCESS_TOKEN_TTL_MINUTES", 15)) * time.Minute,
 		RefreshTokenTTL:        time.Duration(envInt("REFRESH_TOKEN_TTL_DAYS", 30)) * 24 * time.Hour,
 		CORSAllowedOrigins:     splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:3000")),
+		TrustedProxyCIDRs:      splitCSV(os.Getenv("TRUSTED_PROXY_CIDRS")),
 		AdminBootstrapEmail:    strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_BOOTSTRAP_EMAIL"))),
 		AdminBootstrapPassword: os.Getenv("ADMIN_BOOTSTRAP_PASSWORD"),
 		SMSProvider:            envOr("SMS_PROVIDER", "devsms"),
@@ -82,6 +87,22 @@ func (c Config) Validate() error {
 	}
 	if insecureSecrets[strings.ToLower(c.JWTSecret)] {
 		return errors.New("JWT_SECRET cannot use a known insecure placeholder value")
+	}
+	if c.OTPSecret != "" {
+		if len(c.OTPSecret) < 32 {
+			return errors.New("OTP_SECRET must be at least 32 characters when provided")
+		}
+		if insecureSecrets[strings.ToLower(c.OTPSecret)] {
+			return errors.New("OTP_SECRET cannot use a known insecure placeholder value")
+		}
+		if c.IsProduction() && c.OTPSecret == c.JWTSecret {
+			return errors.New("production OTP_SECRET must be distinct from JWT_SECRET")
+		}
+	}
+	for _, cidr := range c.TrustedProxyCIDRs {
+		if _, _, err := net.ParseCIDR(cidr); err != nil && net.ParseIP(cidr) == nil {
+			return fmt.Errorf("invalid TRUSTED_PROXY_CIDRS entry: %s", cidr)
+		}
 	}
 	if c.IsProduction() {
 		if strings.Contains(strings.ToLower(c.DatabaseURL), "sslmode=disable") {

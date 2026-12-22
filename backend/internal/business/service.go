@@ -3,6 +3,7 @@ package business
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -147,20 +148,31 @@ func (s *Service) AuthorizeWithBranch(ctx context.Context, userID, businessID st
 		ApprovalLimit:    approvalLimit,
 	}
 
-	if branchID != nil && strings.TrimSpace(*branchID) != "" && access.BranchScope != "ALL" {
+	if branchID != nil && strings.TrimSpace(*branchID) != "" {
 		target := strings.TrimSpace(*branchID)
-		matched := primaryBranch != nil && *primaryBranch == target
-		if !matched {
-			for _, id := range assigned {
-				if id == target {
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched {
+		var branchBelongs bool
+		if err := s.db.Pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM branches WHERE id = $1 AND business_id = $2)
+		`, target, businessID).Scan(&branchBelongs); err != nil || !branchBelongs {
 			return MemberAccess{}, ErrForbidden
 		}
+		if access.BranchScope != "ALL" {
+			matched := primaryBranch != nil && *primaryBranch == target
+			if !matched {
+				for _, id := range assigned {
+					if id == target {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				return MemberAccess{}, ErrForbidden
+			}
+		}
+	} else if access.BranchScope != "ALL" {
+		// Fail closed: branch-restricted employees must never bypass branch checks by omitting branchId.
+		return MemberAccess{}, ErrForbidden
 	}
 	return access, nil
 }
@@ -343,10 +355,12 @@ func (s *Service) CreateRole(ctx context.Context, userID, businessID string, r R
 		}
 		// Least privilege: only insert explicitly requested valid permission codes.
 		for _, code := range r.Permissions {
-			_, _ = tx.Exec(ctx, `
+			if _, err := tx.Exec(ctx, `
 				INSERT INTO role_permissions (role_id, permission_code)
 				SELECT $1, code FROM permissions WHERE code = $2 ON CONFLICT DO NOTHING
-			`, r.ID, code)
+			`, r.ID, code); err != nil {
+				return fmt.Errorf("assign permission %s: %w", code, err)
+			}
 		}
 		return audit.RecordTx(ctx, tx, audit.Entry{BusinessID: &businessID, ActorID: &userID, Action: "ROLE_CREATE", EntityType: "ROLE", EntityID: r.ID, Summary: r.Name, IPAddress: ip, RequestID: reqID})
 	})

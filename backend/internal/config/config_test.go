@@ -58,4 +58,28 @@ func TestValidateFailClosedInProduction(t *testing.T) {
 	if err := emptyServiceName.Validate(); err == nil {
 		t.Fatal("expected empty DEVSMS_SERVICE_NAME to fail")
 	}
+
+	sameOTPSecret := base
+	sameOTPSecret.OTPSecret = base.JWTSecret
+	if err := sameOTPSecret.Validate(); err == nil {
+		t.Fatal("expected OTP_SECRET equal to JWT_SECRET to fail in production")
+	}
+
+	shortOTPSecret := base
+	shortOTPSecret.OTPSecret = "short"
+	if err := shortOTPSecret.Validate(); err == nil {
+		t.Fatal("expected short OTP_SECRET to fail")
+	}
+
+	validProxy := base
+	validProxy.TrustedProxyCIDRs = []string{"10.0.0.0/8", "127.0.0.1"}
+	if err := validProxy.Validate(); err != nil {
+		t.Fatalf("expected valid TRUSTED_PROXY_CIDRS, got: %v", err)
+	}
+
+	badProxy := base
+	badProxy.TrustedProxyCIDRs = []string{"not-a-cidr"}
+	if err := badProxy.Validate(); err == nil {
+		t.Fatal("expected invalid TRUSTED_PROXY_CIDRS to fail")
+	}
 }

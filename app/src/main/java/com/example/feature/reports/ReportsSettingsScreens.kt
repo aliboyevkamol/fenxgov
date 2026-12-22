@@ -441,6 +441,12 @@ fun SecuritySettingsScreen(state: AppUiState, vm: MainViewModel, onBack: () -> U
                     Text("Biometrik kirish")
                     Switch(checked = state.prefs.biometricEnabled, onCheckedChange = { vm.setSecurityPrefs(it, state.prefs.pinEnabled) })
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Eslatma: ilovani PIN-kod va biometrik qulf bilan ochish funksiyasi hozircha tayyorlanmoqda va kirishni bloklamaydi.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WarningAmber
+                )
             }
             PulDaftarCard {
                 Text("Parolni o‘zgartirish", style = MaterialTheme.typography.titleMedium)
