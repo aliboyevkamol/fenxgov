@@ -1,30 +1,29 @@
-# Final QA Report — PulDaftar 2.0
+# PulDaftar 2.0 — Final QA Report
 
-## Verified Automatically Inside This Container
-| Check | Command / Tool | Result |
-|------|----------------|--------|
-| Android Debug Build | `compile_applet` | **PASS** — `Build succeeded` |
-| Android JVM + Robolectric Unit Tests (SDK 36) | `./gradlew :app:testDebugUnitTest --no-daemon` | **PASS** — `22 tests, 0 failures, 0 errors, 0 skipped` |
-| Test Breakdown | `app/build/test-results/testDebugUnitTest/*.xml` | `PulDaftarFinancialRulesTest` (12), `PulDaftarDatabaseTest` (8), `ExampleUnitTest` (1), `ExampleRobolectricTest` (1) |
-| Admin Config JSON Syntax | `node -e JSON.parse(...)` | **PASS** — `admin/package.json` & `admin/tsconfig.json` valid |
+## Verified Automatically in This Environment
 
-## Verified Regression Coverage (Android)
-- FEFO oversell protection rejects insufficient-stock sale and leaves sales table unchanged.
-- Refunding a credit sale marks linked `SALE` receivable debt `CANCELLED`.
-- Duplicate `createPurchase` idempotency key is rejected.
-- `registerUser` normalizes phone & email and rejects duplicate phone or email independently.
-- Overflow-safe `safeAdd` / `safeMultiply` prevent silent `Long` wraparound.
-- `CUSTOM` recurring frequency advances by configured `intervalDays`; paused recurring rules are skipped.
-- `completeServiceOrder` writes real `BUSINESS` `INCOME` transaction linked with `refType = "SERVICE"`.
-- Per-key partial sync ACK updates only acknowledged keys, marks conflicts into `sync_conflicts`, and keeps rejected ops `FAILED`.
-- `loadSampleStoreData` isolates wallet strictly by `businessId`.
+| Check | Result | Details |
+| --- | --- | --- |
+| Android Compilation (`compile_applet`) | PASS | Build succeeded cleanly after all ViewModel, Compose UI, WorkManager, Credential Manager, Room v4, and Network changes. |
+| Android Unit & Robolectric Tests (`./gradlew :app:testDebugUnitTest --no-daemon`) | PASS (28/28) | `ExampleRobolectricTest` (1), `ExampleUnitTest` (1), `PulDaftarDatabaseTest` (8), `PulDaftarFinancialRulesTest` (12), `PulDaftarSyncAndAuthTest` (6). 0 skipped, 0 failures, 0 errors. |
+| Admin JSON Syntax (`admin/package.json`, `admin/tsconfig.json`) | PASS | Valid JSON (`admin JSON OK`). |
+| Root `.env.example` Leak Check | PASS | Contains Android-only template comments; zero backend secrets (`JWT_SECRET`, `POSTGRES_PASSWORD`, etc.). |
+| `google-services.json` Presence Check | ABSENT | `find . -maxdepth 4 -name "google-services.json"` returned empty. |
 
-## Blocked / Not Executed in This Container
-| Check | Reason | Required Action Outside Container |
-|------|--------|-----------------------------------|
-| `go test ./...` & `go build` | `go` toolchain not installed in container | Run `cd backend && go test -race ./... && go build ./cmd/api` |
-| `psql` SQL migration & RLS execution | PostgreSQL / `psql` not installed in container | Execute `001`–`003` migrations on PostgreSQL 16 and verify RLS |
-| `docker compose up --build` | `docker` daemon not installed in container | Run `docker compose --env-file backend/.env up -d --build` |
-| `cd admin && npm ci && npm run build` | Network-free offline build not cached (`node_modules` absent) | Run `npm ci && npm run typecheck && npm run build` |
-| Android instrumented tests / ADB | No Android emulator / ADB in agent container | Run manual QA on physical Android device or CI emulator |
-| Git release branch creation | Workspace is not a Git repository (no `.git`) | Initialize/push from connected Git clone |
+## NOT Executed Here (Toolchain Unavailable in Container)
+
+| Check | Status | Required External Command |
+| --- | --- | --- |
+| Go Vet / Race Tests / Build | NOT STARTED (no `go` binary) | `cd backend && go vet ./... && go test -race ./... && go build ./cmd/api` |
+| PostgreSQL Migrations (`001`–`004`) | NOT STARTED (no `psql` / `docker`) | `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/*.sql` |
+| Next.js TypeScript & Production Build | NOT STARTED (no `admin/node_modules`) | `cd admin && npm ci && npx tsc --noEmit && npm run build` |
+| Live Google Sign-In / Linking E2E | BLOCKED (missing `google-services.json` & Web Client ID) | See `docs/GOOGLE_AUTH_SETUP.md` |
+| Physical Device / Emulator UI Walkthrough | NOT STARTED (no ADB/emulator access in agent environment) | Verify on streaming emulator / Android device |
+
+## New Test Coverage Added (`PulDaftarSyncAndAuthTest.kt`)
+- `syncPayloadBuilder_outputsExactIntegerUzsJson`
+- `applySyncBatchResult_preservesPerKeyErrorAndClientPayload`
+- `resolveSyncConflict_keepClient_reenqueuesWithBumpedVersion`
+- `resetStuckProcessing_returnsItemsToPending`
+- `localLogin_setsServerAuthenticatedFalse`
+- `migration3To4_addsColumnsWithoutDroppingRows`

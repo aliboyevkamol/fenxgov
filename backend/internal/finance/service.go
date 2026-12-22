@@ -190,17 +190,23 @@ func (s *Service) GetBusinessPnL(ctx context.Context, userID, businessID string)
 		return PnLReport{}, err
 	}
 	var r PnLReport
-	_ = s.db.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_amount),0)::bigint FROM sales WHERE business_id=$1 AND status='COMPLETED'`, businessID).Scan(&r.TotalSales)
-	_ = s.db.Pool.QueryRow(ctx, `
+	if err := s.db.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_amount),0)::bigint FROM sales WHERE business_id=$1 AND status='COMPLETED'`, businessID).Scan(&r.TotalSales); err != nil {
+		return PnLReport{}, err
+	}
+	if err := s.db.Pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(si.purchase_cost * si.quantity),0)::bigint
 		FROM sale_items si JOIN sales s ON s.id = si.sale_id
 		WHERE s.business_id=$1 AND s.status='COMPLETED'
-	`, businessID).Scan(&r.TotalCOGS)
-	_ = s.db.Pool.QueryRow(ctx, `
+	`, businessID).Scan(&r.TotalCOGS); err != nil {
+		return PnLReport{}, err
+	}
+	if err := s.db.Pool.QueryRow(ctx, `
 		SELECT COALESCE(SUM(amount),0)::bigint
 		FROM financial_transactions
 		WHERE business_id=$1 AND scope='BUSINESS' AND status='COMPLETED' AND tx_type='EXPENSE' AND COALESCE(ref_type,'') != 'PURCHASE'
-	`, businessID).Scan(&r.OperatingExpenses)
+	`, businessID).Scan(&r.OperatingExpenses); err != nil {
+		return PnLReport{}, err
+	}
 	r.GrossProfit = r.TotalSales - r.TotalCOGS
 	if r.GrossProfit < 0 {
 		r.GrossProfit = 0

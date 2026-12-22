@@ -109,6 +109,13 @@ class SessionPreferences(private val context: Context) {
         }
     }
 
+    suspend fun markServerSessionExpired() {
+        context.dataStore.edit { p ->
+            p.remove(Keys.REFRESH_TOKEN)
+            p[Keys.SERVER_AUTH] = false
+        }
+    }
+
     suspend fun setLastSyncAt(timestamp: Long) {
         context.dataStore.edit { it[Keys.LAST_SYNC_AT] = timestamp }
     }

@@ -23,6 +23,8 @@ type Config struct {
 	AdminBootstrapPassword string
 	SMSProvider            string
 	SMSAPIKey              string
+	GoogleClientIDs        []string
+	GoogleJWKSURL          string
 }
 
 var insecureSecrets = map[string]bool{
@@ -48,6 +50,8 @@ func Load() (Config, error) {
 		AdminBootstrapPassword: os.Getenv("ADMIN_BOOTSTRAP_PASSWORD"),
 		SMSProvider:            strings.TrimSpace(os.Getenv("SMS_PROVIDER")),
 		SMSAPIKey:              strings.TrimSpace(os.Getenv("SMS_API_KEY")),
+		GoogleClientIDs:        splitCSV(os.Getenv("GOOGLE_CLIENT_IDS")),
+		GoogleJWKSURL:          envOr("GOOGLE_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs"),
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err

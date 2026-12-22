@@ -51,7 +51,20 @@ data class LocalizedStrings(
     val offlineReady: String,
     val pendingSync: String,
     val synced: String,
-    val emptyStateDefault: String
+    val emptyStateDefault: String,
+    val googleSignUp: String,
+    val googleSignIn: String,
+    val googleNotConfigured: String,
+    val googleNoAccount: String,
+    val googleCancelled: String,
+    val linkGoogle: String,
+    val unlinkGoogle: String,
+    val googleLinked: String,
+    val serverConnected: String,
+    val offlineLocalSession: String,
+    val syncConflictsTitle: String,
+    val keepServer: String,
+    val keepClient: String
 )
 
 fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
@@ -98,7 +111,20 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         offlineReady = "Oflayn rejim tayyor",
         pendingSync = "Sinxron kutilmoqda",
         synced = "Sinxronlangan",
-        emptyStateDefault = "Ma’lumotlar hozircha yo‘q"
+        emptyStateDefault = "Ma’lumotlar hozircha yo‘q",
+        googleSignUp = "Google orqali ro‘yxatdan o‘tish",
+        googleSignIn = "Google orqali kirish",
+        googleNotConfigured = "Google autentifikatsiya hali sozlanmagan (haqiqiy OAuth Web Client ID kerak).",
+        googleNoAccount = "Ushbu qurilmada Google hisobi topilmadi.",
+        googleCancelled = "Google orqali kirish bekor qilindi.",
+        linkGoogle = "Google hisobini ulash",
+        unlinkGoogle = "Google hisobini uzish",
+        googleLinked = "Google hisobi ulangan",
+        serverConnected = "Server JWT ulangan",
+        offlineLocalSession = "Lokal oflayn sessiya",
+        syncConflictsTitle = "Sinxronizatsiya ziddiyatlari",
+        keepServer = "Server versiyasi",
+        keepClient = "Lokal versiya"
     )
     AppLanguage.RU -> LocalizedStrings(
         appName = "PulDaftar",
@@ -143,7 +169,20 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         offlineReady = "Офлайн-режим готов",
         pendingSync = "Ожидает синхронизации",
         synced = "Синхронизировано",
-        emptyStateDefault = "Записей пока нет"
+        emptyStateDefault = "Записей пока нет",
+        googleSignUp = "Регистрация через Google",
+        googleSignIn = "Войти через Google",
+        googleNotConfigured = "Вход через Google ещё не настроен (нужен реальный OAuth Web Client ID).",
+        googleNoAccount = "Аккаунт Google на устройстве не найден.",
+        googleCancelled = "Вход через Google отменён.",
+        linkGoogle = "Привязать аккаунт Google",
+        unlinkGoogle = "Отвязать аккаунт Google",
+        googleLinked = "Аккаунт Google привязан",
+        serverConnected = "Серверный JWT активен",
+        offlineLocalSession = "Локальная офлайн-сессия",
+        syncConflictsTitle = "Конфликты синхронизации",
+        keepServer = "Версия сервера",
+        keepClient = "Локальная версия"
     )
     AppLanguage.EN -> LocalizedStrings(
         appName = "PulDaftar",
@@ -188,7 +227,20 @@ fun stringsFor(lang: AppLanguage): LocalizedStrings = when (lang) {
         offlineReady = "Offline Ready",
         pendingSync = "Pending Sync",
         synced = "Synced",
-        emptyStateDefault = "No records yet"
+        emptyStateDefault = "No records yet",
+        googleSignUp = "Sign up with Google",
+        googleSignIn = "Sign in with Google",
+        googleNotConfigured = "Google Sign-In is not configured yet (requires real OAuth Web Client ID).",
+        googleNoAccount = "No Google account found on this device.",
+        googleCancelled = "Google sign-in was cancelled.",
+        linkGoogle = "Link Google account",
+        unlinkGoogle = "Unlink Google account",
+        googleLinked = "Google account linked",
+        serverConnected = "Server JWT connected",
+        offlineLocalSession = "Local offline session",
+        syncConflictsTitle = "Sync Conflicts",
+        keepServer = "Keep server",
+        keepClient = "Keep local"
     )
 }
 

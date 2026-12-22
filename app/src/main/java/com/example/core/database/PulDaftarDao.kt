@@ -9,6 +9,9 @@ interface PulDaftarDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertUser(user: UserEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUser(user: UserEntity)
+
     @Update
     suspend fun updateUser(user: UserEntity)
 
@@ -302,14 +305,23 @@ interface PulDaftarDao {
     @Query("SELECT * FROM sync_queue WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC LIMIT :limit")
     suspend fun getPendingSyncItems(limit: Int = 100): List<SyncQueueEntity>
 
-    @Query("UPDATE sync_queue SET status = 'SYNCED', lastError = NULL WHERE idempotencyKey IN (:keys)")
-    suspend fun markSyncedByKeys(keys: List<String>)
+    @Query("SELECT * FROM sync_queue WHERE idempotencyKey = :key LIMIT 1")
+    suspend fun getSyncQueueByKey(key: String): SyncQueueEntity?
 
-    @Query("UPDATE sync_queue SET status = 'CONFLICT', lastError = :message WHERE idempotencyKey IN (:keys)")
-    suspend fun markConflictByKeys(keys: List<String>, message: String)
+    @Query("UPDATE sync_queue SET status = 'PROCESSING', updatedAt = :now WHERE idempotencyKey IN (:keys)")
+    suspend fun markProcessingByKeys(keys: List<String>, now: Long = System.currentTimeMillis())
 
-    @Query("UPDATE sync_queue SET status = 'FAILED', attempts = attempts + 1, lastError = :error WHERE idempotencyKey IN (:keys)")
-    suspend fun recordSyncFailureByKeys(keys: List<String>, error: String)
+    @Query("UPDATE sync_queue SET status = 'PENDING', updatedAt = :now WHERE status = 'PROCESSING'")
+    suspend fun resetStuckProcessing(now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE sync_queue SET status = 'SYNCED', lastError = NULL, updatedAt = :now WHERE idempotencyKey IN (:keys)")
+    suspend fun markSyncedByKeys(keys: List<String>, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE sync_queue SET status = 'CONFLICT', lastError = :message, updatedAt = :now WHERE idempotencyKey IN (:keys)")
+    suspend fun markConflictByKeys(keys: List<String>, message: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE sync_queue SET status = 'FAILED', attempts = attempts + 1, lastError = :error, updatedAt = :now WHERE idempotencyKey IN (:keys)")
+    suspend fun recordSyncFailureByKeys(keys: List<String>, error: String, now: Long = System.currentTimeMillis())
 
     @Query("SELECT * FROM service_orders ORDER BY createdAt DESC")
     fun observeAllServiceOrders(): Flow<List<ServiceOrderEntity>>
@@ -325,6 +337,12 @@ interface PulDaftarDao {
 
     @Query("SELECT * FROM sync_conflicts WHERE resolutionStatus = 'OPEN' ORDER BY createdAt DESC")
     fun observeOpenSyncConflicts(): Flow<List<SyncConflictEntity>>
+
+    @Query("SELECT * FROM sync_conflicts ORDER BY createdAt DESC")
+    fun observeAllSyncConflicts(): Flow<List<SyncConflictEntity>>
+
+    @Query("SELECT * FROM sync_conflicts WHERE id = :id LIMIT 1")
+    suspend fun getSyncConflictById(id: String): SyncConflictEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSyncConflict(conflict: SyncConflictEntity): Long

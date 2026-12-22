@@ -5,6 +5,7 @@ import android.content.Context
 import com.example.core.database.PulDaftarDatabase
 import com.example.core.database.SessionPreferences
 import com.example.core.domain.PulDaftarRepository
+import com.example.core.sync.SyncScheduler
 
 class AppContainer(context: Context) {
     val database: PulDaftarDatabase = PulDaftarDatabase.getInstance(context)
@@ -19,5 +20,6 @@ class PulDaftarApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        runCatching { SyncScheduler.schedulePeriodic(this) }
     }
 }

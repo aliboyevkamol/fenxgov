@@ -1,12 +1,14 @@
 package com.example.core.network
 
 import com.example.BuildConfig
+import com.example.core.database.SessionPreferences
 import com.squareup.moshi.JsonClass
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
@@ -30,7 +32,8 @@ data class ApiError(
 data class HealthDto(
     val status: String,
     val version: String = "2.0.0",
-    val database: String = "ok"
+    val database: String = "ok",
+    val googleAuth: String = "unconfigured"
 )
 
 @JsonClass(generateAdapter = true)
@@ -50,6 +53,35 @@ data class AuthLoginRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class GoogleAuthRequest(
+    val idToken: String,
+    val nonce: String = "",
+    val deviceName: String = "Android"
+)
+
+@JsonClass(generateAdapter = true)
+data class GoogleLinkRequest(
+    val idToken: String,
+    val nonce: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class IdentityInfoDto(
+    val provider: String,
+    val email: String = "",
+    val emailVerified: Boolean = false,
+    val displayName: String = "",
+    val createdAt: String = "",
+    val lastUsedAt: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class IdentitiesResponseDto(
+    val identities: List<IdentityInfoDto> = emptyList(),
+    val hasPassword: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
 data class RefreshRequest(
     val refreshToken: String
 )
@@ -61,7 +93,10 @@ data class TokenPairDto(
     val expiresIn: Long,
     val userId: String,
     val sessionId: String,
-    val fullName: String
+    val fullName: String,
+    val email: String = "",
+    val isNewUser: Boolean = false,
+    val authProvider: String = "password"
 )
 
 @JsonClass(generateAdapter = true)
@@ -87,6 +122,7 @@ data class SyncBatchResponse(
     val acceptedKeys: List<String> = emptyList(),
     val conflictKeys: List<String> = emptyList(),
     val rejectedKeys: List<String> = emptyList(),
+    val errors: Map<String, String> = emptyMap(),
     val latestSeq: Long = 0L,
     val serverTime: String = ""
 )
@@ -95,6 +131,7 @@ data class SyncBatchResponse(
 data class SyncStatusDto(
     val acceptedCount: Long = 0L,
     val openConflicts: Long = 0L,
+    val rejectedCount: Long = 0L,
     val latestSeq: Long = 0L,
     val serverTime: String = ""
 )
@@ -122,6 +159,25 @@ interface PulDaftarApi {
     @POST("auth/login")
     suspend fun login(@Body body: AuthLoginRequest): ApiResponse<TokenPairDto>
 
+    @POST("auth/google")
+    suspend fun googleAuth(@Body body: GoogleAuthRequest): ApiResponse<TokenPairDto>
+
+    @POST("auth/google/link")
+    suspend fun linkGoogle(
+        @Header("Authorization") bearer: String,
+        @Body body: GoogleLinkRequest
+    ): ApiResponse<IdentityInfoDto>
+
+    @DELETE("auth/google/unlink")
+    suspend fun unlinkGoogle(
+        @Header("Authorization") bearer: String
+    ): ApiResponse<Map<String, Boolean>>
+
+    @GET("auth/identities")
+    suspend fun listIdentities(
+        @Header("Authorization") bearer: String
+    ): ApiResponse<IdentitiesResponseDto>
+
     @POST("auth/refresh")
     suspend fun refresh(@Body body: RefreshRequest): ApiResponse<TokenPairDto>
 
@@ -146,11 +202,17 @@ interface PulDaftarApi {
 }
 
 object NetworkFactory {
-    fun createApi(baseUrl: String): PulDaftarApi {
+    fun createApi(
+        baseUrl: String,
+        sessionPreferences: SessionPreferences? = null
+    ): PulDaftarApi {
         val safeUrl = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
         val clientBuilder = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
+        if (sessionPreferences != null) {
+            clientBuilder.authenticator(TokenRefreshAuthenticator(safeUrl, sessionPreferences))
+        }
         if (BuildConfig.DEBUG) {
             val logging = HttpLoggingInterceptor().apply {
                 level = HttpLoggingInterceptor.Level.BASIC

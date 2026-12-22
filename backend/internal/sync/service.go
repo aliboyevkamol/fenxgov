@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -33,11 +34,12 @@ type Operation struct {
 }
 
 type BatchResult struct {
-	AcceptedKeys []string `json:"acceptedKeys"`
-	ConflictKeys []string `json:"conflictKeys"`
-	RejectedKeys []string `json:"rejectedKeys"`
-	LatestSeq    int64    `json:"latestSeq"`
-	ServerTime   string   `json:"serverTime"`
+	AcceptedKeys []string          `json:"acceptedKeys"`
+	ConflictKeys []string          `json:"conflictKeys"`
+	RejectedKeys []string          `json:"rejectedKeys"`
+	Errors       map[string]string `json:"errors,omitempty"`
+	LatestSeq    int64             `json:"latestSeq"`
+	ServerTime   string            `json:"serverTime"`
 }
 
 type ChangeItem struct {
@@ -64,110 +66,207 @@ func (s *Service) ProcessBatch(ctx context.Context, userID string, ops []Operati
 		AcceptedKeys: make([]string, 0, len(ops)),
 		ConflictKeys: make([]string, 0),
 		RejectedKeys: make([]string, 0),
+		Errors:       make(map[string]string),
 		ServerTime:   time.Now().UTC().Format(time.RFC3339),
+	}
+
+	reject := func(key, reason string) {
+		res.RejectedKeys = append(res.RejectedKeys, key)
+		if key != "" && reason != "" {
+			res.Errors[key] = reason
+		}
 	}
 
 	for _, op := range ops {
 		key := strings.TrimSpace(op.IdempotencyKey)
-		if key == "" || strings.TrimSpace(op.EntityType) == "" || strings.TrimSpace(op.EntityID) == "" {
-			res.RejectedKeys = append(res.RejectedKeys, key)
+		entityType := strings.ToUpper(strings.TrimSpace(op.EntityType))
+		entityID := strings.TrimSpace(op.EntityID)
+		operation := strings.ToUpper(strings.TrimSpace(op.Operation))
+
+		if key == "" || entityType == "" || entityID == "" {
+			reject(key, "missing idempotencyKey, entityType, or entityId")
 			continue
 		}
+
 		scope := strings.ToUpper(strings.TrimSpace(op.Scope))
 		if scope == "" {
-			if op.BusinessID != nil && *op.BusinessID != "" {
+			if op.BusinessID != nil && strings.TrimSpace(*op.BusinessID) != "" {
 				scope = "BUSINESS"
 			} else {
 				scope = "PERSONAL"
 			}
 		}
-		// Enforce authorization on every business-scoped mutation in the batch!
-		if scope == "BUSINESS" {
-			if op.BusinessID == nil || *op.BusinessID == "" {
-				res.RejectedKeys = append(res.RejectedKeys, key)
-				continue
-			}
-			if err := s.biz.Authorize(ctx, userID, *op.BusinessID, ""); err != nil {
-				res.RejectedKeys = append(res.RejectedKeys, key)
-				continue
-			}
-		}
-		payload := op.PayloadJSON
-		if len(payload) == 0 {
-			payload = json.RawMessage(`{}`)
-		}
-		if !json.Valid(payload) {
-			res.RejectedKeys = append(res.RejectedKeys, key)
+		if scope != "PERSONAL" && scope != "BUSINESS" {
+			reject(key, "invalid scope")
 			continue
 		}
+
+		payload := op.PayloadJSON
+		if len(payload) == 0 {
+			reject(key, "missing payloadJson")
+			continue
+		}
+		if !json.Valid(payload) {
+			reject(key, "invalid JSON payload")
+			continue
+		}
+
+		// 1. Validate entity type & operation strictly before touching DB.
+		perm, known, opValid := RequiredPermission(scope, entityType, operation)
+		if !known {
+			reject(key, fmt.Sprintf("unsupported entity type: %s", entityType))
+			continue
+		}
+		if !opValid || perm == "" {
+			reject(key, fmt.Sprintf("unsupported operation %s for entity %s", operation, entityType))
+			continue
+		}
+
+		// Resolve dynamic transaction permission (income vs expense vs transfer).
+		if scope == "BUSINESS" && (entityType == "TRANSACTION" || entityType == "BUSINESS_TRANSACTION") {
+			perm = resolveTxPermission(operation, payload)
+		}
+
+		// 2. Enforce strict server-side RBAC, branch scope, and approval limits for BUSINESS scope.
+		var resolvedBizID *string
+		if scope == "BUSINESS" {
+			if op.BusinessID == nil || strings.TrimSpace(*op.BusinessID) == "" {
+				reject(key, "businessId is required for BUSINESS scope")
+				continue
+			}
+			bizID := strings.TrimSpace(*op.BusinessID)
+			resolvedBizID = &bizID
+
+			branchRaw, amount, err := extractBranchAndAmount(entityType, payload)
+			if err != nil {
+				reject(key, err.Error())
+				continue
+			}
+			var branchUUID *string
+			if branchRaw != nil && *branchRaw != "" {
+				bu := resolveUUID(bizID+":BRANCH", *branchRaw)
+				branchUUID = &bu
+			}
+			access, err := s.biz.AuthorizeWithBranch(ctx, userID, bizID, branchUUID, perm)
+			if err != nil {
+				reject(key, "forbidden: missing permission "+perm+" or branch scope")
+				continue
+			}
+			if amount > 0 {
+				if err := access.CheckApprovalLimit(amount); err != nil {
+					reject(key, err.Error())
+					continue
+				}
+			}
+		}
+
 		ver := op.ClientVersion
 		if ver <= 0 {
 			ver = 1
 		}
 
+		var txOutcome string
+		var txReason string
+		var txSeq int64
 		err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
-			// Check idempotency first — already accepted keys are acknowledged safely without duplicating data.
-			var existingStatus string
-			var existingSeq int64
-			err := tx.QueryRow(ctx, `SELECT status, seq FROM sync_operations WHERE idempotency_key = $1`, key).Scan(&existingStatus, &existingSeq)
-			if err == nil {
-				if existingSeq > res.LatestSeq {
-					res.LatestSeq = existingSeq
-				}
-				switch existingStatus {
-				case "CONFLICT":
-					res.ConflictKeys = append(res.ConflictKeys, key)
-				case "REJECTED":
-					res.RejectedKeys = append(res.RejectedKeys, key)
-				default:
-					res.AcceptedKeys = append(res.AcceptedKeys, key)
-				}
-				return nil
+			if err := database.SetRLSUser(ctx, tx, userID); err != nil {
+				return err
 			}
 
-			// Detect financial version conflict: if server already has a newer committed version for this entity, preserve both versions!
+			// 3. Idempotency check (scoped safely by key).
+			var existingStatus, existingUser string
+			var existingSeq int64
+			idErr := tx.QueryRow(ctx, `SELECT user_id::text, status, seq FROM sync_operations WHERE idempotency_key = $1`, key).Scan(&existingUser, &existingStatus, &existingSeq)
+			if idErr == nil {
+				if existingUser != userID {
+					txOutcome = "REJECTED"
+					txReason = "idempotencyKey belongs to another user"
+					return nil
+				}
+				txSeq = existingSeq
+				txOutcome = existingStatus
+				return nil
+			}
+			if !errors.Is(idErr, pgx.ErrNoRows) {
+				return idErr
+			}
+
+			// 4. Version conflict detection — compare against latest accepted operation for this entity within the same scope.
 			var maxServerVer int64
 			var serverPayload []byte
-			err = tx.QueryRow(ctx, `
-				SELECT client_version, payload_json
-				FROM sync_operations
-				WHERE user_id = $1 AND entity_type = $2 AND entity_id = $3 AND status = 'ACCEPTED'
-				ORDER BY client_version DESC, seq DESC LIMIT 1
-			`, userID, op.EntityType, op.EntityID).Scan(&maxServerVer, &serverPayload)
-			if err == nil && ver < maxServerVer {
-				_, _ = tx.Exec(ctx, `
-					INSERT INTO sync_conflicts (idempotency_key, user_id, business_id, entity_type, entity_id, client_payload, server_payload)
-					VALUES ($1, $2, $3, $4, $5, $6, $7)
-				`, key, userID, op.BusinessID, op.EntityType, op.EntityID, payload, serverPayload)
-				var seq int64
-				_ = tx.QueryRow(ctx, `
+			var verErr error
+			if scope == "BUSINESS" {
+				verErr = tx.QueryRow(ctx, `
+					SELECT client_version, payload_json
+					FROM sync_operations
+					WHERE business_id = $1 AND entity_type = $2 AND entity_id = $3 AND status = 'ACCEPTED'
+					ORDER BY client_version DESC, seq DESC LIMIT 1
+				`, *resolvedBizID, entityType, entityID).Scan(&maxServerVer, &serverPayload)
+			} else {
+				verErr = tx.QueryRow(ctx, `
+					SELECT client_version, payload_json
+					FROM sync_operations
+					WHERE user_id = $1 AND scope = 'PERSONAL' AND entity_type = $2 AND entity_id = $3 AND status = 'ACCEPTED'
+					ORDER BY client_version DESC, seq DESC LIMIT 1
+				`, userID, entityType, entityID).Scan(&maxServerVer, &serverPayload)
+			}
+			if verErr != nil && !errors.Is(verErr, pgx.ErrNoRows) {
+				return verErr
+			}
+			if verErr == nil && ver < maxServerVer {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO sync_conflicts (idempotency_key, user_id, business_id, entity_type, entity_id, client_payload, server_payload, reason)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				`, key, userID, resolvedBizID, entityType, entityID, payload, serverPayload,
+					fmt.Sprintf("Client version %d is behind server version %d", ver, maxServerVer)); err != nil {
+					return err
+				}
+				if err := tx.QueryRow(ctx, `
 					INSERT INTO sync_operations (idempotency_key, user_id, business_id, scope, entity_type, entity_id, operation, client_version, payload_json, status, server_message)
 					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'CONFLICT', 'Stale client version preserved for safe review')
 					RETURNING seq
-				`, key, userID, op.BusinessID, scope, op.EntityType, op.EntityID, strings.ToUpper(op.Operation), ver, payload).Scan(&seq)
-				if seq > res.LatestSeq {
-					res.LatestSeq = seq
+				`, key, userID, resolvedBizID, scope, entityType, entityID, operation, ver, payload).Scan(&txSeq); err != nil {
+					return err
 				}
-				res.ConflictKeys = append(res.ConflictKeys, key)
+				txOutcome = "CONFLICT"
+				txReason = "version conflict preserved"
 				return nil
 			}
 
-			var seq int64
+			// 5. Persist entity mutation into its ACTUAL PostgreSQL domain table inside this transaction.
+			// If domain persistence fails, the entire transaction rolls back and the key is NOT marked ACCEPTED!
+			if err := applyEntityTx(ctx, tx, userID, scope, resolvedBizID, entityType, entityID, operation, ver, payload); err != nil {
+				return err
+			}
+
+			// 6. Only record ACCEPTED after the domain table write succeeds.
 			if err := tx.QueryRow(ctx, `
 				INSERT INTO sync_operations (idempotency_key, user_id, business_id, scope, entity_type, entity_id, operation, client_version, payload_json, status)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ACCEPTED')
 				RETURNING seq
-			`, key, userID, op.BusinessID, scope, op.EntityType, op.EntityID, strings.ToUpper(op.Operation), ver, payload).Scan(&seq); err != nil {
+			`, key, userID, resolvedBizID, scope, entityType, entityID, operation, ver, payload).Scan(&txSeq); err != nil {
 				return err
 			}
-			if seq > res.LatestSeq {
-				res.LatestSeq = seq
-			}
-			res.AcceptedKeys = append(res.AcceptedKeys, key)
+			txOutcome = "ACCEPTED"
 			return nil
 		})
 		if err != nil {
-			res.RejectedKeys = append(res.RejectedKeys, key)
+			reject(key, err.Error())
+			continue
+		}
+		if txSeq > res.LatestSeq {
+			res.LatestSeq = txSeq
+		}
+		switch txOutcome {
+		case "CONFLICT":
+			res.ConflictKeys = append(res.ConflictKeys, key)
+			if txReason != "" {
+				res.Errors[key] = txReason
+			}
+		case "REJECTED":
+			reject(key, txReason)
+		default:
+			res.AcceptedKeys = append(res.AcceptedKeys, key)
 		}
 	}
 	return res, nil
@@ -202,14 +301,24 @@ func (s *Service) ChangesSince(ctx context.Context, userID string, sinceSeq int6
 }
 
 func (s *Service) Status(ctx context.Context, userID string) (map[string]any, error) {
-	var accepted, conflicts int64
+	var accepted, conflicts, rejected int64
 	var latestSeq int64
-	_ = s.db.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM sync_operations WHERE user_id = $1 AND status = 'ACCEPTED'`, userID).Scan(&accepted)
-	_ = s.db.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM sync_conflicts WHERE user_id = $1 AND resolution_status = 'OPEN'`, userID).Scan(&conflicts)
-	_ = s.db.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq),0) FROM sync_operations WHERE user_id = $1`, userID).Scan(&latestSeq)
+	if err := s.db.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM sync_operations WHERE user_id = $1 AND status = 'ACCEPTED'`, userID).Scan(&accepted); err != nil {
+		return nil, err
+	}
+	if err := s.db.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM sync_conflicts WHERE user_id = $1 AND resolution_status = 'OPEN'`, userID).Scan(&conflicts); err != nil {
+		return nil, err
+	}
+	if err := s.db.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM sync_operations WHERE user_id = $1 AND status = 'REJECTED'`, userID).Scan(&rejected); err != nil {
+		return nil, err
+	}
+	if err := s.db.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq),0) FROM sync_operations WHERE user_id = $1`, userID).Scan(&latestSeq); err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"acceptedCount": accepted,
 		"openConflicts": conflicts,
+		"rejectedCount": rejected,
 		"latestSeq":     latestSeq,
 		"serverTime":    time.Now().UTC().Format(time.RFC3339),
 	}, nil

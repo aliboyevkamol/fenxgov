@@ -1,30 +1,35 @@
-# Production Deployment Guide — PulDaftar 2.0
+# PulDaftar 2.0 — Production Deployment Checklist
 
-## Architecture Components
-1. **PostgreSQL 16** — Durable primary ledger (`NUMERIC(20,0)` UZS minor units, UUID keys, RLS enabled).
-2. **Go API (`backend/`)** — Layered REST API compiled to static non-root `distroless` container image (`port 8080`).
-3. **Next.js Admin Panel (`admin/`)** — Platform administration web app (`port 3000`).
-4. **Android App (`app/`)** — Offline-first Kotlin/Compose client with encrypted token storage and Room v3.
+## 1. Backend API (`backend/`)
+- Copy `backend/.env.example` to your secret manager / server `backend/.env` (never commit secrets).
+- Required environment variables:
+  - `DATABASE_URL` (PostgreSQL 16+ with TLS)
+  - `JWT_SECRET` (cryptographically random, ≥ 32 bytes)
+  - `CORS_ALLOWED_ORIGINS` (explicit Admin Panel origin)
+  - `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` (rotate immediately after first login)
+  - `GOOGLE_CLIENT_IDS` (comma-separated real OAuth Web Client IDs, e.g., `client_type: 3` from `google-services.json`)
+  - `GOOGLE_JWKS_URL=https://www.googleapis.com/oauth2/v3/certs`
+- Apply migrations `001`–`004` with `ON_ERROR_STOP=1`.
+- Build & run:
+  ```bash
+  cd backend && go vet ./... && go test -race ./... && go build ./cmd/api
+  ```
+- Verify `GET /api/v1/health` returns `"status": "ok"`, `"database": "ok"`, and `"googleAuth": "configured"`.
 
-## Step-by-Step Deployment
-1. Copy `backend/.env.example` to `backend/.env` and fill strong secrets:
-   - `POSTGRES_PASSWORD` (unique random password)
-   - `JWT_SECRET` (`openssl rand -hex 32`)
-   - `APP_ENV=production`
-   - `CORS_ALLOWED_ORIGINS=https://admin.puldaftar.uz` (HTTPS only, no `*`)
-   - `POSTGRES_SSLMODE=require` (or external managed PostgreSQL with `sslmode=verify-full`)
-   - Optional initial `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` (>= 12 chars); remove after first boot.
-2. Start database and API:
-   ```bash
-   docker compose --env-file backend/.env up -d --build
-   ```
-3. Verify API health:
-   ```bash
-   curl -fsS https://api.puldaftar.uz/api/v1/health
-   ```
-4. Apply SQL migrations cleanly on managed PostgreSQL (in order):
-   - `backend/migrations/001_initial_schema.sql`
-   - `backend/migrations/002_personal_modes_roles.sql`
-   - `backend/migrations/003_sessions_sync_admin_services.sql`
-5. Put TLS reverse proxy (Nginx / Caddy / Cloud Load Balancer) in front of API and Admin panel.
-6. Confirm zero `sslmode=disable` and zero wildcard CORS in production logs.
+## 2. Next.js Admin Panel (`admin/`)
+- Set `NEXT_PUBLIC_API_BASE_URL` to the production HTTPS API base (e.g., `https://api.puldaftar.uz/api/v1`).
+- Run:
+  ```bash
+  cd admin && npm ci && npx tsc --noEmit && npm run build
+  ```
+- Deploy behind HTTPS with strict CSP and frame-ancestors headers.
+
+## 3. Android Release (`app/`)
+- Place the real `google-services.json` at `app/google-services.json` matching your release `applicationId`.
+- Set real `google_web_client_id` in `app/src/main/res/values/strings.xml`.
+- Sign with your production keystore stored securely in CI secrets (never commit `.jks` or passwords).
+- Build release bundle: `./gradlew :app:bundleRelease`.
+- Verify Play Console SHA-1/SHA-256 App Signing certificates are registered in Firebase Console.
+
+## 4. CI Pipeline (`.github/workflows/ci.yml`)
+- Runs Go (`gofmt`, `go vet`, `go test -race`, `go build`), Android (`testDebugUnitTest`, `assembleDebug`), and Admin (`npm install`, `tsc --noEmit`, `npm run build`).

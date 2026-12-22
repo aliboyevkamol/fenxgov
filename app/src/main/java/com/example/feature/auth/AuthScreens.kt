@@ -1,8 +1,8 @@
 package com.example.feature.auth
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -18,25 +18,172 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.auth.GoogleAuthHelper
+import com.example.core.auth.GoogleAuthResult
+import com.example.core.common.LocalAppStrings
 import com.example.core.designsystem.*
 import com.example.navigation.Routes
 import com.example.ui.AuthFlowContext
 import com.example.ui.MainViewModel
 import com.example.ui.theme.*
+import kotlinx.coroutines.launch
+
+@Composable
+private fun GoogleAuthButton(
+    text: String,
+    isLoading: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val iconDesc = stringResource(id = R.string.cd_google_icon)
+    OutlinedButton(
+        onClick = onClick,
+        enabled = !isLoading,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, BorderBlue),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = SurfaceWhite,
+            contentColor = MainText,
+            disabledContainerColor = SurfaceWhite.copy(alpha = 0.7f),
+            disabledContentColor = SecondaryText
+        ),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .testTag(testTag)
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = PrimaryBlue
+            )
+            Spacer(Modifier.width(10.dp))
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(SecondarySurface)
+                    .semantics { contentDescription = iconDesc },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "G",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = PrimaryBlue
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun AuthModeSelector(
+    useServerAuth: Boolean,
+    onSelect: (Boolean) -> Unit,
+    testTagPrefix: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = !useServerAuth,
+            onClick = { onSelect(false) },
+            label = { Text("Lokal (Oflayn)", maxLines = 1) },
+            leadingIcon = { Icon(Icons.Outlined.CloudOff, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("${testTagPrefix}_local_mode")
+        )
+        FilterChip(
+            selected = useServerAuth,
+            onClick = { onSelect(true) },
+            label = { Text("Server (JWT)", maxLines = 1) },
+            leadingIcon = { Icon(Icons.Outlined.Cloud, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("${testTagPrefix}_server_mode")
+        )
+    }
+}
+
+@Composable
+private fun AuthDivider(label: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f), color = BorderBlue)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = SecondaryText)
+        HorizontalDivider(modifier = Modifier.weight(1f), color = BorderBlue)
+    }
+}
 
 // 1. Welcome PulDaftar 2.0
 @Composable
 fun WelcomeScreen(
-    onNavigate: (String) -> Unit
+    vm: MainViewModel,
+    onNavigate: (String) -> Unit,
+    onLoggedIn: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isLoading by vm.authLoading.collectAsStateWithLifecycle()
+    val googleConfigured = remember(context) { GoogleAuthHelper.isConfigured(context) }
+    var googleError by remember { mutableStateOf<String?>(null) }
+    var localBusy by remember { mutableStateOf(false) }
+
+    val startGoogleSignUp: () -> Unit = {
+        if (!isLoading && !localBusy) {
+            googleError = null
+            scope.launch {
+                localBusy = true
+                try {
+                    when (val res = GoogleAuthHelper.requestGoogleIdToken(context)) {
+                        is GoogleAuthResult.Success -> {
+                            vm.signInWithGoogle(res.idToken, res.nonce) { ok, msg ->
+                                if (ok) onLoggedIn() else googleError = msg
+                            }
+                        }
+                        GoogleAuthResult.Cancelled -> googleError = strings.googleCancelled
+                        GoogleAuthResult.NoAccount -> googleError = strings.googleNoAccount
+                        GoogleAuthResult.NotConfigured -> googleError = strings.googleNotConfigured
+                        is GoogleAuthResult.Error -> googleError = res.message
+                    }
+                } finally {
+                    localBusy = false
+                }
+            }
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -107,10 +254,35 @@ fun WelcomeScreen(
             onClick = { onNavigate(Routes.SIGNUP_EMAIL) },
             testTag = "welcome_signup_email_btn"
         )
+        Spacer(Modifier.height(12.dp))
+        GoogleAuthButton(
+            text = strings.googleSignUp,
+            isLoading = isLoading || localBusy,
+            onClick = startGoogleSignUp,
+            testTag = "welcome_google_signup_btn"
+        )
+        if (!googleConfigured) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = strings.googleNotConfigured,
+                style = MaterialTheme.typography.labelSmall,
+                color = SecondaryText,
+                textAlign = TextAlign.Center
+            )
+        }
+        if (googleError != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = googleError!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = ErrorRed,
+                textAlign = TextAlign.Center
+            )
+        }
         Spacer(Modifier.height(16.dp))
         TextButton(
             onClick = { onNavigate(Routes.LOGIN) },
-            modifier = Modifier.heightIn(min = 48.dp)
+            modifier = Modifier.heightIn(min = 48.dp).testTag("welcome_login_btn")
         ) {
             Text(
                 text = "Hisobingiz bormi? Tizimga kirish",
@@ -150,11 +322,18 @@ fun SignUpPhoneScreen(
     onRegistered: () -> Unit,
     onSwitchEmail: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isLoading by vm.authLoading.collectAsStateWithLifecycle()
+
     var fullName by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("+998 ") }
     var businessName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPass by remember { mutableStateOf(false) }
+    var useServerAuth by remember { mutableStateOf(false) }
+    var localBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
@@ -171,12 +350,16 @@ fun SignUpPhoneScreen(
                 Text("Hisob yaratish", style = MaterialTheme.typography.titleMedium, color = MainText)
                 Spacer(Modifier.height(4.dp))
                 Text("Avval shaxsiy moliya ochiladi. Biznes yaratish majburiy emas — keyinroq istalgan vaqtda qo‘shishingiz mumkin.", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
+                AuthModeSelector(useServerAuth, { useServerAuth = it; error = null }, "signup_phone")
+                Spacer(Modifier.height(14.dp))
                 PulDaftarTextField(fullName, { fullName = it }, "Ism va familiya", leadingIcon = Icons.Outlined.Person, testTag = "signup_name_input")
                 Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(phone, { phone = it }, "Telefon raqami", leadingIcon = Icons.Outlined.Phone, keyboardType = KeyboardType.Phone, testTag = "signup_phone_input")
-                Spacer(Modifier.height(12.dp))
-                PulDaftarTextField(businessName, { businessName = it }, "Biznes nomi (ixtiyoriy)", leadingIcon = Icons.Outlined.Storefront, testTag = "signup_biz_input")
+                if (!useServerAuth) {
+                    Spacer(Modifier.height(12.dp))
+                    PulDaftarTextField(businessName, { businessName = it }, "Biznes nomi (ixtiyoriy)", leadingIcon = Icons.Outlined.Storefront, testTag = "signup_biz_input")
+                }
                 Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(
                     password, { password = it }, "Parol (kamida 6 belgi)",
@@ -196,17 +379,52 @@ fun SignUpPhoneScreen(
                 }
                 Spacer(Modifier.height(18.dp))
                 PrimaryGradientButton(
-                    text = "Hisob yaratish",
+                    text = if (useServerAuth) "Serverda hisob yaratish" else "Hisob yaratish",
                     onClick = {
+                        if (isLoading || localBusy) return@PrimaryGradientButton
                         error = null
-                        vm.register(fullName, phone, "", password, businessName) { ok, msg ->
-                            if (ok) onRegistered() else error = msg
+                        if (useServerAuth) {
+                            vm.registerOnline(fullName, phone, "", password) { ok, msg ->
+                                if (ok) onRegistered() else error = msg
+                            }
+                        } else {
+                            vm.register(fullName, phone, "", password, businessName) { ok, msg ->
+                                if (ok) onRegistered() else error = msg
+                            }
                         }
                     },
                     testTag = "signup_submit_btn"
                 )
+                Spacer(Modifier.height(14.dp))
+                AuthDivider("yoki")
+                Spacer(Modifier.height(14.dp))
+                GoogleAuthButton(
+                    text = strings.googleSignUp,
+                    isLoading = isLoading || localBusy,
+                    onClick = {
+                        if (isLoading || localBusy) return@GoogleAuthButton
+                        error = null
+                        scope.launch {
+                            localBusy = true
+                            try {
+                                when (val res = GoogleAuthHelper.requestGoogleIdToken(context)) {
+                                    is GoogleAuthResult.Success -> vm.signInWithGoogle(res.idToken, res.nonce) { ok, msg ->
+                                        if (ok) onRegistered() else error = msg
+                                    }
+                                    GoogleAuthResult.Cancelled -> error = strings.googleCancelled
+                                    GoogleAuthResult.NoAccount -> error = strings.googleNoAccount
+                                    GoogleAuthResult.NotConfigured -> error = strings.googleNotConfigured
+                                    is GoogleAuthResult.Error -> error = res.message
+                                }
+                            } finally {
+                                localBusy = false
+                            }
+                        }
+                    },
+                    testTag = "signup_phone_google_btn"
+                )
             }
-            TextButton(onClick = onSwitchEmail, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            TextButton(onClick = onSwitchEmail, modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)) {
                 Text("Email orqali ro‘yxatdan o‘tish", color = PrimaryBlue)
             }
         }
@@ -221,10 +439,17 @@ fun SignUpEmailScreen(
     onRegistered: () -> Unit,
     onSwitchPhone: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isLoading by vm.authLoading.collectAsStateWithLifecycle()
+
     var fullName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var businessName by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var useServerAuth by remember { mutableStateOf(false) }
+    var localBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
@@ -240,17 +465,22 @@ fun SignUpEmailScreen(
             PulDaftarCard {
                 Text("Shaxsiy moliya darhol ishlaydi; biznes nomi ixtiyoriy.", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
                 Spacer(Modifier.height(12.dp))
-                PulDaftarTextField(fullName, { fullName = it }, "Ism va familiya", leadingIcon = Icons.Outlined.Person)
+                AuthModeSelector(useServerAuth, { useServerAuth = it; error = null }, "signup_email")
                 Spacer(Modifier.height(12.dp))
-                PulDaftarTextField(email, { email = it }, "Email manzil", leadingIcon = Icons.Outlined.Email, keyboardType = KeyboardType.Email)
+                PulDaftarTextField(fullName, { fullName = it }, "Ism va familiya", leadingIcon = Icons.Outlined.Person, testTag = "signup_email_name_input")
                 Spacer(Modifier.height(12.dp))
-                PulDaftarTextField(businessName, { businessName = it }, "Biznes nomi (ixtiyoriy)", leadingIcon = Icons.Outlined.Storefront)
+                PulDaftarTextField(email, { email = it }, "Email manzil", leadingIcon = Icons.Outlined.Email, keyboardType = KeyboardType.Email, testTag = "signup_email_input")
+                if (!useServerAuth) {
+                    Spacer(Modifier.height(12.dp))
+                    PulDaftarTextField(businessName, { businessName = it }, "Biznes nomi (ixtiyoriy)", leadingIcon = Icons.Outlined.Storefront, testTag = "signup_email_biz_input")
+                }
                 Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(
                     password, { password = it }, "Parol",
                     leadingIcon = Icons.Outlined.Lock,
                     keyboardType = KeyboardType.Password,
-                    visualTransformation = PasswordVisualTransformation()
+                    visualTransformation = PasswordVisualTransformation(),
+                    testTag = "signup_email_password_input"
                 )
                 if (error != null) {
                     Spacer(Modifier.height(8.dp))
@@ -258,16 +488,52 @@ fun SignUpEmailScreen(
                 }
                 Spacer(Modifier.height(18.dp))
                 PrimaryGradientButton(
-                    text = "Ro‘yxatdan o‘tish",
+                    text = if (useServerAuth) "Serverda ro‘yxatdan o‘tish" else "Ro‘yxatdan o‘tish",
                     onClick = {
+                        if (isLoading || localBusy) return@PrimaryGradientButton
                         error = null
-                        vm.register(fullName, "", email, password, businessName) { ok, msg ->
-                            if (ok) onRegistered() else error = msg
+                        if (useServerAuth) {
+                            vm.registerOnline(fullName, "", email, password) { ok, msg ->
+                                if (ok) onRegistered() else error = msg
+                            }
+                        } else {
+                            vm.register(fullName, "", email, password, businessName) { ok, msg ->
+                                if (ok) onRegistered() else error = msg
+                            }
                         }
-                    }
+                    },
+                    testTag = "signup_email_submit_btn"
+                )
+                Spacer(Modifier.height(14.dp))
+                AuthDivider("yoki")
+                Spacer(Modifier.height(14.dp))
+                GoogleAuthButton(
+                    text = strings.googleSignUp,
+                    isLoading = isLoading || localBusy,
+                    onClick = {
+                        if (isLoading || localBusy) return@GoogleAuthButton
+                        error = null
+                        scope.launch {
+                            localBusy = true
+                            try {
+                                when (val res = GoogleAuthHelper.requestGoogleIdToken(context)) {
+                                    is GoogleAuthResult.Success -> vm.signInWithGoogle(res.idToken, res.nonce) { ok, msg ->
+                                        if (ok) onRegistered() else error = msg
+                                    }
+                                    GoogleAuthResult.Cancelled -> error = strings.googleCancelled
+                                    GoogleAuthResult.NoAccount -> error = strings.googleNoAccount
+                                    GoogleAuthResult.NotConfigured -> error = strings.googleNotConfigured
+                                    is GoogleAuthResult.Error -> error = res.message
+                                }
+                            } finally {
+                                localBusy = false
+                            }
+                        }
+                    },
+                    testTag = "signup_email_google_btn"
                 )
             }
-            TextButton(onClick = onSwitchPhone, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            TextButton(onClick = onSwitchPhone, modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)) {
                 Text("Telefon orqali ro‘yxatdan o‘tish", color = PrimaryBlue)
             }
         }
@@ -283,9 +549,16 @@ fun LoginScreen(
     onForgotPassword: () -> Unit,
     onGoSignUp: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isLoading by vm.authLoading.collectAsStateWithLifecycle()
+
     var contact by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPass by remember { mutableStateOf(false) }
+    var useServerAuth by remember { mutableStateOf(false) }
+    var localBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
@@ -301,8 +574,15 @@ fun LoginScreen(
             PulDaftarCard {
                 Text("Xush kelibsiz!", style = MaterialTheme.typography.headlineMedium, color = MainText)
                 Spacer(Modifier.height(4.dp))
-                Text("Telefon raqamingiz yoki email manzilingiz bilan kiring.", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
-                Spacer(Modifier.height(18.dp))
+                Text(
+                    if (useServerAuth) "Bulutli sinxronizatsiya va server JWT sessiyasi bilan kiring."
+                    else "Telefonda saqlangan lokal oflayn hisobingiz bilan kiring.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SecondaryText
+                )
+                Spacer(Modifier.height(12.dp))
+                AuthModeSelector(useServerAuth, { useServerAuth = it; error = null }, "login")
+                Spacer(Modifier.height(16.dp))
                 PulDaftarTextField(contact, { contact = it }, "Telefon yoki email", leadingIcon = Icons.Outlined.AccountCircle, testTag = "login_contact_input")
                 Spacer(Modifier.height(12.dp))
                 PulDaftarTextField(
@@ -318,7 +598,7 @@ fun LoginScreen(
                     testTag = "login_password_input"
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onForgotPassword) {
+                    TextButton(onClick = onForgotPassword, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text("Parolni unutdingizmi?", color = PrimaryBlue)
                     }
                 }
@@ -327,18 +607,53 @@ fun LoginScreen(
                     Spacer(Modifier.height(8.dp))
                 }
                 PrimaryGradientButton(
-                    text = "Kirish",
+                    text = if (useServerAuth) "Serverga kirish" else "Kirish",
                     icon = Icons.Filled.Login,
                     onClick = {
+                        if (isLoading || localBusy) return@PrimaryGradientButton
                         error = null
-                        vm.login(contact, password) { ok, msg ->
-                            if (ok) onLoggedIn() else error = msg
+                        if (useServerAuth) {
+                            vm.loginOnline(contact, password) { ok, msg ->
+                                if (ok) onLoggedIn() else error = msg
+                            }
+                        } else {
+                            vm.login(contact, password) { ok, msg ->
+                                if (ok) onLoggedIn() else error = msg
+                            }
                         }
                     },
                     testTag = "login_submit_btn"
                 )
+                Spacer(Modifier.height(14.dp))
+                AuthDivider("yoki")
+                Spacer(Modifier.height(14.dp))
+                GoogleAuthButton(
+                    text = strings.googleSignIn,
+                    isLoading = isLoading || localBusy,
+                    onClick = {
+                        if (isLoading || localBusy) return@GoogleAuthButton
+                        error = null
+                        scope.launch {
+                            localBusy = true
+                            try {
+                                when (val res = GoogleAuthHelper.requestGoogleIdToken(context)) {
+                                    is GoogleAuthResult.Success -> vm.signInWithGoogle(res.idToken, res.nonce) { ok, msg ->
+                                        if (ok) onLoggedIn() else error = msg
+                                    }
+                                    GoogleAuthResult.Cancelled -> error = strings.googleCancelled
+                                    GoogleAuthResult.NoAccount -> error = strings.googleNoAccount
+                                    GoogleAuthResult.NotConfigured -> error = strings.googleNotConfigured
+                                    is GoogleAuthResult.Error -> error = res.message
+                                }
+                            } finally {
+                                localBusy = false
+                            }
+                        }
+                    },
+                    testTag = "login_google_btn"
+                )
             }
-            SecondaryButton(text = "Yangi hisob yaratish", onClick = onGoSignUp)
+            SecondaryButton(text = "Yangi hisob yaratish", onClick = onGoSignUp, testTag = "login_go_signup_btn")
         }
     }
 }

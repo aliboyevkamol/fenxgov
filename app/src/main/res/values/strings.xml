@@ -11,4 +11,7 @@
     <string name="cd_filter">Filtrlash</string>
     <string name="cd_share">Ulashish</string>
     <string name="cd_branch">Filial</string>
+    <string name="cd_google_icon">Google</string>
+    <!-- Replace with the real OAuth 2.0 Web Client ID (client_type: 3) from Firebase Console / google-services.json. Never commit fake IDs. -->
+    <string name="google_web_client_id" translatable="false"></string>
 </resources>

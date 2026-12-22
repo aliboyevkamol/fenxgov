@@ -76,6 +76,10 @@ func NewRouter(
 	// User Authentication & Sessions
 	mux.HandleFunc("POST /api/v1/auth/register", s.rateLimit(s.handleRegister))
 	mux.HandleFunc("POST /api/v1/auth/login", s.rateLimit(s.handleLogin))
+	mux.HandleFunc("POST /api/v1/auth/google", s.rateLimit(s.handleGoogleAuth))
+	mux.HandleFunc("POST /api/v1/auth/google/link", requireUser(s.handleGoogleLink))
+	mux.HandleFunc("DELETE /api/v1/auth/google/unlink", requireUser(s.handleGoogleUnlink))
+	mux.HandleFunc("GET /api/v1/auth/identities", requireUser(s.handleListIdentities))
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.rateLimit(s.handleRefresh))
 	mux.HandleFunc("POST /api/v1/auth/logout", requireUser(s.handleLogout))
 	mux.HandleFunc("POST /api/v1/auth/otp/request", s.rateLimit(s.handleOTPRequest))
@@ -111,6 +115,9 @@ func NewRouter(
 	mux.HandleFunc("GET /api/v1/admin/users", requireAdmin(s.handleAdminListUsers))
 	mux.HandleFunc("PATCH /api/v1/admin/users/{id}/status", requireAdmin(s.handleAdminSetUserStatus))
 	mux.HandleFunc("GET /api/v1/admin/businesses", requireAdmin(s.handleAdminListBusinesses))
+	mux.HandleFunc("GET /api/v1/admin/branches", requireAdmin(s.handleAdminListBranches))
+	mux.HandleFunc("GET /api/v1/admin/sync-conflicts", requireAdmin(s.handleAdminListSyncConflicts))
+	mux.HandleFunc("POST /api/v1/admin/sync-conflicts/{id}/resolve", requireAdmin(s.handleAdminResolveSyncConflict))
 	mux.HandleFunc("GET /api/v1/admin/audit-logs", requireAdmin(s.handleAdminAuditLogs))
 
 	var handler http.Handler = mux
@@ -157,8 +164,24 @@ func mapServiceErr(w http.ResponseWriter, err error) {
 		middleware.WriteError(w, http.StatusUnauthorized, "TOKEN_EXPIRED", "Token expired")
 	case errors.Is(err, auth.ErrInvalidToken):
 		middleware.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid credentials or token")
+	case errors.Is(err, auth.ErrGoogleNotConfigured):
+		middleware.WriteError(w, http.StatusServiceUnavailable, "GOOGLE_AUTH_UNCONFIGURED", err.Error())
+	case errors.Is(err, auth.ErrGoogleEmailConflict):
+		middleware.WriteError(w, http.StatusConflict, "EMAIL_ACCOUNT_EXISTS", err.Error())
+	case errors.Is(err, auth.ErrGoogleEmailNotVerified):
+		middleware.WriteError(w, http.StatusForbidden, "GOOGLE_EMAIL_UNVERIFIED", err.Error())
+	case errors.Is(err, auth.ErrGoogleTokenInvalid):
+		middleware.WriteError(w, http.StatusUnauthorized, "INVALID_GOOGLE_TOKEN", err.Error())
 	default:
 		msg := err.Error()
+		if strings.Contains(msg, "not found") {
+			middleware.WriteError(w, http.StatusNotFound, "NOT_FOUND", msg)
+			return
+		}
+		if strings.Contains(msg, "already linked") {
+			middleware.WriteError(w, http.StatusConflict, "IDENTITY_ALREADY_LINKED", msg)
+			return
+		}
 		if strings.Contains(msg, "required") || strings.Contains(msg, "cannot") || strings.Contains(msg, "invalid") || strings.Contains(msg, "duplicate") || strings.Contains(msg, "maximum") || strings.Contains(msg, "positive") {
 			middleware.WriteError(w, http.StatusBadRequest, "VALIDATION_ERROR", msg)
 			return
@@ -178,12 +201,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SMSProvider != "" && s.cfg.SMSAPIKey != "" {
 		smsStatus = "configured"
 	}
+	googleStatus := "unconfigured"
+	if s.auth.GoogleConfigured() {
+		googleStatus = "configured"
+	}
 	writeOK(w, code, map[string]any{
 		"status":      map[bool]string{true: "ok", false: "degraded"}[dbStatus == "ok"],
 		"service":     "puldaftar-api",
 		"version":     "2.0.0",
 		"database":    dbStatus,
 		"authSigning": "configured",
+		"googleAuth":  googleStatus,
 		"smsProvider": smsStatus,
 		"privacyMode": "personal_finance_excluded_from_admin",
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
@@ -224,6 +252,66 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, http.StatusOK, pair)
+}
+
+func (s *Server) handleGoogleAuth(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDToken    string `json:"idToken"`
+		Nonce      string `json:"nonce"`
+		DeviceName string `json:"deviceName"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	pair, err := s.auth.GoogleAuth(r.Context(), req.IDToken, req.Nonce, req.DeviceName, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context()))
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	status := http.StatusOK
+	if pair.IsNewUser {
+		status = http.StatusCreated
+	}
+	writeOK(w, status, pair)
+}
+
+func (s *Server) handleGoogleLink(w http.ResponseWriter, r *http.Request) {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	var req struct {
+		IDToken string `json:"idToken"`
+		Nonce   string `json:"nonce"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	info, err := s.auth.LinkGoogle(r.Context(), claims.Subject, req.IDToken, req.Nonce, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context()))
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, info)
+}
+
+func (s *Server) handleGoogleUnlink(w http.ResponseWriter, r *http.Request) {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	if err := s.auth.UnlinkGoogle(r.Context(), claims.Subject, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context())); err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, map[string]bool{"unlinked": true})
+}
+
+func (s *Server) handleListIdentities(w http.ResponseWriter, r *http.Request) {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	items, hasPassword, err := s.auth.ListIdentities(r.Context(), claims.Subject)
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, map[string]any{
+		"identities":  items,
+		"hasPassword": hasPassword,
+	})
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
@@ -594,6 +682,41 @@ func (s *Server) handleAdminListBusinesses(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeOK(w, http.StatusOK, items)
+}
+
+func (s *Server) handleAdminListBranches(w http.ResponseWriter, r *http.Request) {
+	limit, offset := parsePaging(r, 25)
+	items, err := s.admin.ListBranches(r.Context(), r.URL.Query().Get("q"), limit, offset)
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, items)
+}
+
+func (s *Server) handleAdminListSyncConflicts(w http.ResponseWriter, r *http.Request) {
+	limit, offset := parsePaging(r, 25)
+	items, err := s.admin.ListSyncConflicts(r.Context(), r.URL.Query().Get("status"), limit, offset)
+	if err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, items)
+}
+
+func (s *Server) handleAdminResolveSyncConflict(w http.ResponseWriter, r *http.Request) {
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	var req struct {
+		Resolution string `json:"resolution"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.admin.ResolveSyncConflict(r.Context(), claims.Subject, r.PathValue("id"), req.Resolution, middleware.ClientIP(r), middleware.RequestIDFromContext(r.Context())); err != nil {
+		mapServiceErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, map[string]bool{"resolved": true})
 }
 
 func (s *Server) handleAdminAuditLogs(w http.ResponseWriter, r *http.Request) {

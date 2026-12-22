@@ -1,12 +1,19 @@
-# Known Limitations & Honest Blockers — PulDaftar 2.0
+# PulDaftar 2.0 — Known Limitations & External Dependencies
 
-1. **Container Runtime Gaps (`BLOCKED` — external execution required)**:
-   - `go`, `docker`, and `psql` binaries are not present in this build container, so the Go backend (`backend/`), PostgreSQL migrations (`001`–`003`), and Docker Compose stack could not be executed live here.
-   - `admin/node_modules` is not preinstalled here, so `next build` / `tsc --noEmit` must be executed after `npm ci` in a networked environment.
-   - Workspace is not a Git repository (no `.git` directory), so no release branch was created.
-2. **External Provider Integrations (`PARTIAL`)**:
-   - Real SMS / OTP delivery requires configuring `SMS_PROVIDER` and `SMS_API_KEY` in `backend/.env`. Until configured, the backend honestly returns HTTP `501 SMS_UNCONFIGURED` and Android debug preview OTP works only in `BuildConfig.DEBUG`.
-3. **Android Offline-to-Server Auth Handshake (`PARTIAL`)**:
-   - `PulDaftarApi` now defines full `auth/register`, `auth/login`, `auth/refresh`, `auth/logout`, `sync/batch`, `sync/status`, and `sync/changes` endpoints and `SessionPreferences` stores encrypted server access/refresh tokens; the Android Auth screens still default to local offline PBKDF2 authentication until a live Go API URL is deployed and wired to an explicit online sign-in toggle.
-4. **Go Backend Domain Expansion (`PARTIAL`)**:
-   - Core auth, sessions, personal wallets/transactions, business/branches/roles/PnL, sync batch/conflict/changes, and platform admin APIs are fully implemented with real parameterized `pgx/v5` SQL. Full dedicated CRUD endpoints for server-side products/stock-batches/POS sales/purchases/service-orders remain queued for the next backend iteration (currently carried safely inside `sync_operations`).
+1. **Missing `google-services.json` & `applicationId` Mismatch (BLOCKED)**:
+   - No `google-services.json` exists in this workspace.
+   - `R.string.google_web_client_id` is intentionally empty (`""`) until real Firebase/OAuth credentials are provided.
+   - Current Android `applicationId` is `com.aistudio.puldaftar.qxvmtk`, whereas `uz.puldaftar.app` was mentioned in the specification. Align both before releasing Google Sign-In.
+
+2. **Unavailable Local Toolchains in This Build Environment**:
+   - `go`, `docker`, `psql`, and `admin/node_modules` are not installed in this container.
+   - Backend Go tests (`google_test.go`, `sync/service_test.go`), PostgreSQL migration `004`, and Next.js build (`admin/app/page.tsx`) must be verified in GitHub Actions (`.github/workflows/ci.yml`) or your staging environment.
+
+3. **SMS / Email OTP Delivery**:
+   - Local OTP verification supports debug preview codes (`BuildConfig.DEBUG`) only; production SMS/email delivery requires connecting an external provider (e.g., Eskiz/PlayMobile/SMTP) on the backend.
+
+4. **Server-to-Client Incremental Pull UI**:
+   - `GET /api/v1/sync/changes` and Retrofit `syncChanges` exist; automatic delta pull merge into Room tables after login on a second device is documented as a follow-up enhancement.
+
+5. **Device-Level Biometric / PIN Prompt**:
+   - Security preference toggles are persisted in DataStore, while hardware `BiometricPrompt` integration should be wired before Play Store production launch.

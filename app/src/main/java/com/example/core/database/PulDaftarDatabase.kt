@@ -39,7 +39,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ServiceOrderEntity::class,
         SyncConflictEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class PulDaftarDatabase : RoomDatabase() {
@@ -215,6 +215,28 @@ abstract class PulDaftarDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive server-auth & identity columns on users
+                db.execSQL("ALTER TABLE users ADD COLUMN isServerLinked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE users ADD COLUMN hasPassword INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE users ADD COLUMN authProvider TEXT NOT NULL DEFAULT 'LOCAL'")
+
+                // Durable full-payload sync queue columns & indexes
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN scope TEXT NOT NULL DEFAULT 'PERSONAL'")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN businessId TEXT")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN entityVersion INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN payloadJson TEXT NOT NULL DEFAULT '{}'")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_sync_queue_idempotencyKey ON sync_queue(idempotencyKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_queue_status ON sync_queue(status)")
+
+                // Preserve both client & server JSON payloads on sync conflicts
+                db.execSQL("ALTER TABLE sync_conflicts ADD COLUMN clientPayloadJson TEXT NOT NULL DEFAULT '{}'")
+                db.execSQL("ALTER TABLE sync_conflicts ADD COLUMN serverPayloadJson TEXT NOT NULL DEFAULT '{}'")
+            }
+        }
+
         fun getInstance(context: Context): PulDaftarDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -222,7 +244,7 @@ abstract class PulDaftarDatabase : RoomDatabase() {
                     PulDaftarDatabase::class.java,
                     "puldaftar_v2.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

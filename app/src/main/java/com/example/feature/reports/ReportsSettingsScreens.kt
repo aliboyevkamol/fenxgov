@@ -15,11 +15,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.auth.GoogleAuthHelper
+import com.example.core.auth.GoogleAuthResult
 import com.example.core.common.AppLanguage
 import com.example.core.common.DateFormatter
+import com.example.core.common.LocalAppStrings
 import com.example.core.common.MoneyFormatter
 import com.example.core.designsystem.*
 import com.example.feature.personalfinance.DetailRow
@@ -27,6 +32,7 @@ import com.example.navigation.Routes
 import com.example.ui.AppUiState
 import com.example.ui.MainViewModel
 import com.example.ui.theme.*
+import kotlinx.coroutines.launch
 
 // ==================== SECTION 11 — REPORTS & ANALYTICS (9 SCREENS) ====================
 
@@ -265,9 +271,16 @@ fun ProfileScreen(state: AppUiState, vm: MainViewModel, onBack: (() -> Unit)?, o
         PulDaftarTopBar("Profil va sozlamalar", state.currentUser?.phone?.ifBlank { state.currentUser?.email }, onBack)
         LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
+                val strings = LocalAppStrings.current
                 PulDaftarCard {
                     Text(state.currentUser?.fullName ?: "Foydalanuvchi", style = MaterialTheme.typography.headlineMedium)
-                    Text(state.activeBusiness?.name ?: "", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                    val sub = state.activeBusiness?.name ?: ""
+                    if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                    Spacer(Modifier.height(8.dp))
+                    StatusBadge(
+                        if (state.prefs.isServerAuthenticated) strings.serverConnected else strings.offlineLocalSession,
+                        if (state.prefs.isServerAuthenticated) BadgeTone.SUCCESS else BadgeTone.INFO
+                    )
                 }
             }
             items(menu) { (label, icon, route) ->
@@ -281,8 +294,8 @@ fun ProfileScreen(state: AppUiState, vm: MainViewModel, onBack: (() -> Unit)?, o
             }
             item {
                 OutlinedButton(
-                    onClick = { vm.logout(); onLoggedOut() },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    onClick = { vm.logoutServer(onLoggedOut) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_logout_btn"),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
                 ) {
                     Icon(Icons.Outlined.Logout, contentDescription = null)
@@ -324,11 +337,101 @@ fun PersonalInfoScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Unit)
 // 100. Security Settings
 @Composable
 fun SecuritySettingsScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Unit) {
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val identities by vm.linkedIdentities.collectAsStateWithLifecycle()
+    val hasServerPassword by vm.hasServerPassword.collectAsStateWithLifecycle()
+    val identitiesLoading by vm.identitiesLoading.collectAsStateWithLifecycle()
+    val authLoading by vm.authLoading.collectAsStateWithLifecycle()
+
+    LaunchedEffect(state.prefs.isServerAuthenticated, state.prefs.sessionToken) {
+        vm.refreshLinkedIdentities()
+    }
+
+    val googleIdentity = identities.firstOrNull { it.provider.equals("google", ignoreCase = true) }
     var oldP by remember { mutableStateOf("") }
     var newP by remember { mutableStateOf("") }
+    var identityError by remember { mutableStateOf<String?>(null) }
+
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
         PulDaftarTopBar("Xavfsizlik sozlamalari", onBack = onBack)
         Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PulDaftarCard {
+                Text("Server va Google hisobi", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                StatusBadge(
+                    if (state.prefs.isServerAuthenticated) strings.serverConnected else strings.offlineLocalSession,
+                    if (state.prefs.isServerAuthenticated) BadgeTone.SUCCESS else BadgeTone.WARNING
+                )
+                Spacer(Modifier.height(8.dp))
+                if (state.prefs.isServerAuthenticated) {
+                    if (identitiesLoading) {
+                        Text("Bog‘langan hisoblar tekshirilmoqda...", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                    } else if (googleIdentity != null) {
+                        DetailRow(strings.googleLinked, googleIdentity.email.ifBlank { "Google" })
+                        Spacer(Modifier.height(8.dp))
+                        if (!hasServerPassword) {
+                            Text(
+                                "Google hozircha yagona kirish usuli. Uzishdan avval parol o‘rnating.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = WarningAmber
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                identityError = null
+                                vm.unlinkGoogle { ok, msg -> if (!ok) identityError = msg }
+                            },
+                            enabled = !authLoading && hasServerPassword,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("security_unlink_google_btn"),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
+                        ) {
+                            Icon(Icons.Outlined.LinkOff, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.unlinkGoogle)
+                        }
+                    } else {
+                        Text(
+                            "Google hisobini ulasangiz, keyingi safar bir bosishda xavfsiz kirishingiz mumkin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryText
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryButton(
+                            text = strings.linkGoogle,
+                            icon = Icons.Outlined.Link,
+                            onClick = {
+                                if (authLoading) return@SecondaryButton
+                                identityError = null
+                                scope.launch {
+                                    when (val res = GoogleAuthHelper.requestGoogleIdToken(context)) {
+                                        is GoogleAuthResult.Success -> vm.linkGoogle(res.idToken, res.nonce) { ok, msg ->
+                                            if (!ok) identityError = msg
+                                        }
+                                        GoogleAuthResult.Cancelled -> identityError = strings.googleCancelled
+                                        GoogleAuthResult.NoAccount -> identityError = strings.googleNoAccount
+                                        GoogleAuthResult.NotConfigured -> identityError = strings.googleNotConfigured
+                                        is GoogleAuthResult.Error -> identityError = res.message
+                                    }
+                                }
+                            },
+                            testTag = "security_link_google_btn"
+                        )
+                    }
+                    if (identityError != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(identityError!!, style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                    }
+                } else {
+                    Text(
+                        "Google hisobini ulash yoki uzish uchun avval tizimdan chiqib, server rejimi (JWT) yoki Google orqali kiring.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryText
+                    )
+                }
+            }
             PulDaftarCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("PIN-kod himoyasi")
@@ -405,31 +508,84 @@ fun NotificationSettingsScreen(state: AppUiState, vm: MainViewModel, onBack: () 
 // 103. Backup & Restore / Offline Sync Queue
 @Composable
 fun BackupRestoreScreen(state: AppUiState, vm: MainViewModel, onBack: () -> Unit) {
+    val strings = LocalAppStrings.current
     var apiUrl by remember { mutableStateOf(state.prefs.backendBaseUrl) }
+    val pendingCount = state.syncQueue.count { it.status == "PENDING" }
+    val processingCount = state.syncQueue.count { it.status == "PROCESSING" }
+    val syncedCount = state.syncQueue.count { it.status == "SYNCED" }
+    val failedCount = state.syncQueue.count { it.status == "FAILED" }
+    val conflictCount = state.syncQueue.count { it.status == "CONFLICT" }
+    val lastSyncLabel = if (state.prefs.lastSyncAt > 0L) DateFormatter.formatDateTime(state.prefs.lastSyncAt) else "Hali sinxronlanmagan"
+
     Column(modifier = Modifier.fillMaxSize().background(BackgroundTint)) {
         PulDaftarTopBar("Zaxira va sinxronizatsiya", "${state.pendingSyncCount} ta kutilmoqda", onBack)
         Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PulDaftarCard {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    StatusBadge(
+                        if (state.prefs.isServerAuthenticated) strings.serverConnected else strings.offlineLocalSession,
+                        if (state.prefs.isServerAuthenticated) BadgeTone.SUCCESS else BadgeTone.WARNING
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 StatusBadge(
                     if (state.pendingSyncCount > 0) "Lokal navbatda ${state.pendingSyncCount} ta amal — server tasdig‘ini kutmoqda"
                     else "Barcha amallar lokal saqlangan",
                     if (state.pendingSyncCount > 0) BadgeTone.WARNING else BadgeTone.INFO
                 )
                 Spacer(Modifier.height(10.dp))
+                DetailRow("So‘nggi sinxron", lastSyncLabel)
                 DetailRow("Jami sinxron yozuvlar", "${state.syncQueue.size}")
-                DetailRow("Kutilayotgan (PENDING)", "${state.pendingSyncCount}")
+                DetailRow("Kutilayotgan (PENDING)", "$pendingCount")
+                DetailRow("Yuborilmoqda (PROCESSING)", "$processingCount")
+                DetailRow("Tasdiqlangan (SYNCED)", "$syncedCount")
+                DetailRow("Xatolik (FAILED)", "$failedCount")
+                DetailRow("Ziddiyat (CONFLICT)", "$conflictCount")
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Server haqiqiy tasdiq (ACK) qaytarmaguncha hech bir yozuv sinxronlangan deb belgilanmaydi.",
+                    "WorkManager fon sinxronizatsiyasi har 15 daqiqada faqat internet ulanganda va server JWT faol bo‘lganda ishlaydi. Server tasdig‘i (ACK) kelmaguncha yozuvlar SYNCED deb belgilanmaydi.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SecondaryText
                 )
                 Spacer(Modifier.height(10.dp))
-                PulDaftarTextField(apiUrl, { apiUrl = it }, "Backend API manzili (/api/v1/)")
+                PulDaftarTextField(apiUrl, { apiUrl = it }, "Backend API manzili (/api/v1/)", testTag = "sync_backend_url_input")
                 Spacer(Modifier.height(10.dp))
-                SecondaryButton("URL saqlash", onClick = { vm.setBackendUrl(apiUrl) })
+                SecondaryButton("URL saqlash", onClick = { vm.setBackendUrl(apiUrl) }, testTag = "sync_save_url_btn")
                 Spacer(Modifier.height(8.dp))
-                PrimaryGradientButton("Hozir sinxronlash", icon = Icons.Outlined.CloudSync, onClick = { vm.runManualSync() })
+                PrimaryGradientButton("Hozir sinxronlash", icon = Icons.Outlined.CloudSync, onClick = { vm.runManualSync() }, testTag = "sync_now_btn")
+            }
+
+            if (state.syncConflicts.isNotEmpty()) {
+                Text(
+                    "${strings.syncConflictsTitle} (${state.syncConflicts.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MainText
+                )
+                state.syncConflicts.forEach { conflict ->
+                    PulDaftarCard(borderColor = WarningAmber) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("${conflict.entityType} · ${conflict.entityId.take(10)}", style = MaterialTheme.typography.titleSmall, color = MainText)
+                            StatusBadge("CONFLICT", BadgeTone.WARNING)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(conflict.message, style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                        Spacer(Modifier.height(10.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { vm.resolveSyncConflict(conflict.id, "RESOLVED_SERVER") },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("conflict_keep_server_${conflict.id}")
+                            ) {
+                                Text(strings.keepServer, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                            Button(
+                                onClick = { vm.resolveSyncConflict(conflict.id, "RESOLVED_CLIENT") },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("conflict_keep_client_${conflict.id}")
+                            ) {
+                                Text(strings.keepClient, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

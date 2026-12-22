@@ -12,6 +12,7 @@ import com.example.core.domain.CartLine
 import com.example.core.domain.PulDaftarRepository
 import com.example.core.domain.PurchaseLineInput
 import com.example.core.domain.RepoResult
+import com.example.core.network.IdentityInfoDto
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -261,6 +262,21 @@ class MainViewModel(
     private val _lastScannedCode = MutableStateFlow("")
     val lastScannedCode: StateFlow<String> = _lastScannedCode.asStateFlow()
 
+    private val _authLoading = MutableStateFlow(false)
+    val authLoading: StateFlow<Boolean> = _authLoading.asStateFlow()
+
+    private val _googleAuthError = MutableStateFlow<String?>(null)
+    val googleAuthError: StateFlow<String?> = _googleAuthError.asStateFlow()
+
+    private val _linkedIdentities = MutableStateFlow<List<IdentityInfoDto>>(emptyList())
+    val linkedIdentities: StateFlow<List<IdentityInfoDto>> = _linkedIdentities.asStateFlow()
+
+    private val _hasServerPassword = MutableStateFlow(true)
+    val hasServerPassword: StateFlow<Boolean> = _hasServerPassword.asStateFlow()
+
+    private val _identitiesLoading = MutableStateFlow(false)
+    val identitiesLoading: StateFlow<Boolean> = _identitiesLoading.asStateFlow()
+
     private val _personalPeriod = MutableStateFlow(PeriodFilter.THIS_MONTH)
 
     private val userFlow: Flow<UserEntity?> = repo.sessionPrefs
@@ -389,7 +405,165 @@ class MainViewModel(
         }
     }
 
-    fun logout() { viewModelScope.launch { repo.logout() } }
+    fun clearGoogleAuthError() { _googleAuthError.value = null }
+
+    fun loginOnline(contact: String, password: String, onResult: (Boolean, String?) -> Unit) {
+        if (_authLoading.value) return
+        val baseUrl = uiState.value.prefs.backendBaseUrl
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+                when (val r = repo.loginOnline(baseUrl, contact, password)) {
+                    is RepoResult.Ok -> {
+                        _googleAuthError.value = null
+                        onResult(true, null)
+                    }
+                    is RepoResult.Err -> onResult(false, r.message)
+                }
+            } finally {
+                _authLoading.value = false
+            }
+        }
+    }
+
+    fun registerOnline(fullName: String, phone: String, email: String, password: String, onResult: (Boolean, String?) -> Unit) {
+        if (_authLoading.value) return
+        val baseUrl = uiState.value.prefs.backendBaseUrl
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+                when (val r = repo.registerOnline(baseUrl, fullName, phone, email, password)) {
+                    is RepoResult.Ok -> {
+                        _googleAuthError.value = null
+                        onResult(true, null)
+                    }
+                    is RepoResult.Err -> onResult(false, r.message)
+                }
+            } finally {
+                _authLoading.value = false
+            }
+        }
+    }
+
+    fun signInWithGoogle(idToken: String, nonce: String, onResult: (Boolean, String?) -> Unit) {
+        if (_authLoading.value) return
+        val baseUrl = uiState.value.prefs.backendBaseUrl
+        viewModelScope.launch {
+            _authLoading.value = true
+            _googleAuthError.value = null
+            try {
+                when (val r = repo.authenticateWithGoogle(baseUrl, idToken, nonce)) {
+                    is RepoResult.Ok -> {
+                        _hasServerPassword.value = r.data.hasPassword
+                        onResult(true, null)
+                    }
+                    is RepoResult.Err -> {
+                        _googleAuthError.value = r.message
+                        onResult(false, r.message)
+                    }
+                }
+            } finally {
+                _authLoading.value = false
+            }
+        }
+    }
+
+    fun refreshLinkedIdentities() {
+        val p = uiState.value.prefs
+        if (!p.isServerAuthenticated || p.sessionToken.isNullOrBlank()) {
+            _linkedIdentities.value = emptyList()
+            _hasServerPassword.value = uiState.value.currentUser?.hasPassword ?: true
+            return
+        }
+        viewModelScope.launch {
+            _identitiesLoading.value = true
+            try {
+                when (val r = repo.fetchLinkedIdentities(p.backendBaseUrl, p.sessionToken)) {
+                    is RepoResult.Ok -> {
+                        _linkedIdentities.value = r.data.identities
+                        _hasServerPassword.value = r.data.hasPassword
+                    }
+                    is RepoResult.Err -> Unit
+                }
+            } finally {
+                _identitiesLoading.value = false
+            }
+        }
+    }
+
+    fun linkGoogle(idToken: String, nonce: String, onResult: (Boolean, String?) -> Unit) {
+        val p = uiState.value.prefs
+        if (!p.isServerAuthenticated || p.sessionToken.isNullOrBlank()) {
+            onResult(false, "Google hisobini ulash uchun avval serverga kiring.")
+            return
+        }
+        if (_authLoading.value) return
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+                when (val r = repo.linkGoogleAccount(p.backendBaseUrl, p.sessionToken, idToken, nonce)) {
+                    is RepoResult.Ok -> {
+                        refreshLinkedIdentities()
+                        showToast("Google hisobi muvaffaqiyatli ulandi")
+                        onResult(true, null)
+                    }
+                    is RepoResult.Err -> {
+                        showToast(r.message)
+                        onResult(false, r.message)
+                    }
+                }
+            } finally {
+                _authLoading.value = false
+            }
+        }
+    }
+
+    fun unlinkGoogle(onResult: (Boolean, String?) -> Unit) {
+        val p = uiState.value.prefs
+        if (!p.isServerAuthenticated || p.sessionToken.isNullOrBlank()) {
+            onResult(false, "Server sessiyasi faol emas.")
+            return
+        }
+        if (!_hasServerPassword.value) {
+            onResult(false, "Parol o‘rnatilmagan yagona kirish usulini uzib bo‘lmaydi.")
+            return
+        }
+        if (_authLoading.value) return
+        viewModelScope.launch {
+            _authLoading.value = true
+            try {
+                when (val r = repo.unlinkGoogleAccount(p.backendBaseUrl, p.sessionToken)) {
+                    is RepoResult.Ok -> {
+                        refreshLinkedIdentities()
+                        showToast("Google hisobi uzildi")
+                        onResult(true, null)
+                    }
+                    is RepoResult.Err -> {
+                        showToast(r.message)
+                        onResult(false, r.message)
+                    }
+                }
+            } finally {
+                _authLoading.value = false
+            }
+        }
+    }
+
+    fun logout() { viewModelScope.launch { repo.logout(); _linkedIdentities.value = emptyList() } }
+
+    fun logoutServer(onDone: () -> Unit = {}) {
+        val p = uiState.value.prefs
+        viewModelScope.launch {
+            if (p.isServerAuthenticated) {
+                repo.logoutFromServer(p.backendBaseUrl, p.sessionToken)
+            } else {
+                repo.logout()
+            }
+            _linkedIdentities.value = emptyList()
+            _googleAuthError.value = null
+            onDone()
+        }
+    }
 
     // ==================== MODE, MULTI-BUSINESS, BRANCH, SYNC ====================
     fun setMode(mode: String) { viewModelScope.launch { prefs.setActiveMode(mode) } }

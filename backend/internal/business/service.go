@@ -94,6 +94,88 @@ func (s *Service) Authorize(ctx context.Context, userID, businessID, permission 
 	return nil
 }
 
+type MemberAccess struct {
+	IsOwner         bool
+	BranchScope     string // ALL or SINGLE
+	AssignedBranch  *string
+	AssignedBranches []string
+	ApprovalLimit   int64
+}
+
+// AuthorizeWithBranch enforces permission, active membership, and branch scope on the server.
+// Owners always have full access to their own active business.
+func (s *Service) AuthorizeWithBranch(ctx context.Context, userID, businessID string, branchID *string, permission string) (MemberAccess, error) {
+	if strings.TrimSpace(businessID) == "" {
+		return MemberAccess{}, ErrForbidden
+	}
+	if strings.TrimSpace(permission) == "" {
+		return MemberAccess{}, ErrForbidden
+	}
+	var isOwner bool
+	if err := s.db.Pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM businesses WHERE id = $1 AND owner_id = $2 AND status = 'ACTIVE')
+	`, businessID, userID).Scan(&isOwner); err != nil {
+		return MemberAccess{}, err
+	}
+	if isOwner {
+		return MemberAccess{IsOwner: true, BranchScope: "ALL"}, nil
+	}
+
+	var branchScope string
+	var approvalLimit int64
+	var primaryBranch *string
+	var assigned []string
+	var hasPerm bool
+	err := s.db.Pool.QueryRow(ctx, `
+		SELECT r.branch_scope, r.approval_limit::bigint, m.branch_id,
+		       COALESCE(ARRAY(SELECT unnest(m.assigned_branch_ids)::text), '{}'),
+		       EXISTS(SELECT 1 FROM role_permissions rp WHERE rp.role_id = r.id AND rp.permission_code = $3)
+		FROM business_memberships m
+		JOIN roles r ON r.id = m.role_id AND r.is_active = TRUE
+		WHERE m.business_id = $1 AND m.user_id = $2 AND m.status = 'ACTIVE'
+		LIMIT 1
+	`, businessID, userID, permission).Scan(&branchScope, &approvalLimit, &primaryBranch, &assigned, &hasPerm)
+	if err != nil || !hasPerm {
+		return MemberAccess{}, ErrForbidden
+	}
+
+	access := MemberAccess{
+		IsOwner:          false,
+		BranchScope:      strings.ToUpper(strings.TrimSpace(branchScope)),
+		AssignedBranch:   primaryBranch,
+		AssignedBranches: assigned,
+		ApprovalLimit:    approvalLimit,
+	}
+
+	if branchID != nil && strings.TrimSpace(*branchID) != "" && access.BranchScope != "ALL" {
+		target := strings.TrimSpace(*branchID)
+		matched := primaryBranch != nil && *primaryBranch == target
+		if !matched {
+			for _, id := range assigned {
+				if id == target {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return MemberAccess{}, ErrForbidden
+		}
+	}
+	return access, nil
+}
+
+// CheckApprovalLimit enforces role monetary approval limits (0 means unlimited for owners/configured roles).
+func (m MemberAccess) CheckApprovalLimit(amount int64) error {
+	if m.IsOwner || m.ApprovalLimit <= 0 {
+		return nil
+	}
+	if amount > m.ApprovalLimit {
+		return errors.New("forbidden: amount exceeds role approval limit")
+	}
+	return nil
+}
+
 func (s *Service) ListForUser(ctx context.Context, userID string) ([]Business, error) {
 	rows, err := s.db.Pool.Query(ctx, `
 		SELECT DISTINCT b.id, b.owner_id, b.name, COALESCE(b.business_type,''), b.operating_mode, b.currency,

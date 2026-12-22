@@ -15,12 +15,28 @@ import (
 )
 
 type Service struct {
-	db  *database.DB
-	cfg config.Config
+	db             *database.DB
+	cfg            config.Config
+	googleVerifier GoogleTokenVerifier
 }
 
 func NewService(db *database.DB, cfg config.Config) *Service {
-	return &Service{db: db, cfg: cfg}
+	return &Service{
+		db:             db,
+		cfg:            cfg,
+		googleVerifier: NewGoogleJWKSVerifier(cfg.GoogleJWKSURL, cfg.GoogleClientIDs),
+	}
+}
+
+func (s *Service) SetGoogleVerifier(v GoogleTokenVerifier) {
+	s.googleVerifier = v
+}
+
+func (s *Service) GoogleConfigured() bool {
+	if gv, ok := s.googleVerifier.(*GoogleJWKSVerifier); ok {
+		return gv.Configured()
+	}
+	return s.googleVerifier != nil
 }
 
 type TokenPair struct {
@@ -30,6 +46,18 @@ type TokenPair struct {
 	UserID       string `json:"userId"`
 	SessionID    string `json:"sessionId"`
 	FullName     string `json:"fullName"`
+	Email        string `json:"email,omitempty"`
+	IsNewUser    bool   `json:"isNewUser,omitempty"`
+	AuthProvider string `json:"authProvider,omitempty"`
+}
+
+type IdentityInfo struct {
+	Provider      string    `json:"provider"`
+	Email         string    `json:"email"`
+	EmailVerified bool      `json:"emailVerified"`
+	DisplayName   string    `json:"displayName"`
+	CreatedAt     time.Time `json:"createdAt"`
+	LastUsedAt    time.Time `json:"lastUsedAt"`
 }
 
 type SessionInfo struct {
@@ -90,8 +118,8 @@ func (s *Service) Register(ctx context.Context, fullName, phone, email, password
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO user_sessions (id, user_id, refresh_token_hash, device_name, ip_address, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO user_sessions (id, user_id, refresh_token_hash, refresh_family_id, device_name, ip_address, expires_at)
+			VALUES ($1, $2, $3, $1, $4, $5, $6)
 		`, sessionID, userID, refreshHash, deviceOrDefault(deviceName), ip, refreshExp); err != nil {
 			return err
 		}
@@ -121,19 +149,20 @@ func (s *Service) Login(ctx context.Context, contact, password, deviceName, ip, 
 	normEmail := NormalizeEmail(raw)
 
 	var userID, fullName, hash, status string
+	var hasPassword bool
 	err := s.db.Pool.QueryRow(ctx, `
-		SELECT id, full_name, password_hash, status
+		SELECT id, full_name, password_hash, status, has_password
 		FROM users
 		WHERE (phone = $1 AND $1 != '') OR (LOWER(email) = $2 AND $2 != '')
 		LIMIT 1
-	`, normPhone, normEmail).Scan(&userID, &fullName, &hash, &status)
+	`, normPhone, normEmail).Scan(&userID, &fullName, &hash, &status, &hasPassword)
 	if err != nil {
 		return TokenPair{}, errors.New("invalid credentials")
 	}
 	if status != "ACTIVE" {
 		return TokenPair{}, errors.New("account is suspended")
 	}
-	if !VerifyPassword(password, hash) {
+	if !hasPassword || !VerifyPassword(password, hash) {
 		return TokenPair{}, errors.New("invalid credentials")
 	}
 
@@ -144,8 +173,8 @@ func (s *Service) Login(ctx context.Context, contact, password, deviceName, ip, 
 	}
 	refreshExp := time.Now().UTC().Add(s.cfg.RefreshTokenTTL)
 	if _, err := s.db.Pool.Exec(ctx, `
-		INSERT INTO user_sessions (id, user_id, refresh_token_hash, device_name, ip_address, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO user_sessions (id, user_id, refresh_token_hash, refresh_family_id, device_name, ip_address, expires_at)
+		VALUES ($1, $2, $3, $1, $4, $5, $6)
 	`, sessionID, userID, HashTokenSHA256(refreshRaw), deviceOrDefault(deviceName), ip, refreshExp); err != nil {
 		return TokenPair{}, err
 	}
@@ -175,6 +204,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, ip string) (TokenPa
 	newExp := time.Now().UTC().Add(s.cfg.RefreshTokenTTL)
 
 	var userID, sessionID, fullName string
+	var reuseDetected bool
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		var expiresAt time.Time
 		var revokedAt *time.Time
@@ -185,23 +215,291 @@ func (s *Service) Refresh(ctx context.Context, refreshToken, ip string) (TokenPa
 			WHERE s.refresh_token_hash = $1 AND u.status = 'ACTIVE'
 			FOR UPDATE
 		`, oldHash).Scan(&sessionID, &userID, &expiresAt, &revokedAt, &fullName); err != nil {
+			// Detect replay of an already-rotated refresh token and revoke the entire session family.
+			var familyID, victimUserID string
+			if reuseErr := tx.QueryRow(ctx, `
+				SELECT COALESCE(refresh_family_id, id)::text, user_id::text
+				FROM user_sessions
+				WHERE previous_token_hash = $1
+				LIMIT 1
+			`, oldHash).Scan(&familyID, &victimUserID); reuseErr == nil {
+				_, _ = tx.Exec(ctx, `
+					UPDATE user_sessions SET revoked_at = NOW()
+					WHERE (refresh_family_id::text = $1 OR id::text = $1) AND revoked_at IS NULL
+				`, familyID)
+				_ = audit.RecordTx(ctx, tx, audit.Entry{
+					ActorID:    &victimUserID,
+					ActorType:  "SYSTEM",
+					Action:     "REFRESH_TOKEN_REUSE_DETECTED",
+					EntityType: "SESSION_FAMILY",
+					EntityID:   familyID,
+					Summary:    "Reused rotated refresh token; revoked entire session family",
+					IPAddress:  ip,
+				})
+				reuseDetected = true
+			}
 			return ErrInvalidToken
 		}
 		if revokedAt != nil || time.Now().UTC().After(expiresAt) {
 			return ErrExpiredToken
 		}
-		// Atomic refresh token rotation
+		// Atomic refresh token rotation keeping previous_token_hash for reuse detection
 		_, err := tx.Exec(ctx, `
 			UPDATE user_sessions
-			SET refresh_token_hash = $1, expires_at = $2, last_used_at = NOW(), ip_address = $3
+			SET previous_token_hash = refresh_token_hash,
+			    refresh_token_hash = $1,
+			    expires_at = $2,
+			    last_used_at = NOW(),
+			    ip_address = $3
 			WHERE id = $4
 		`, newHash, newExp, ip, sessionID)
 		return err
 	})
 	if err != nil {
+		if reuseDetected {
+			return TokenPair{}, ErrInvalidToken
+		}
 		return TokenPair{}, err
 	}
 	return s.signPair(userID, sessionID, fullName, newRefresh)
+}
+
+// GoogleAuth verifies a Google ID token cryptographically, signs in a linked account,
+// or registers a new personal account. It NEVER auto-merges into an existing password account by email alone.
+func (s *Service) GoogleAuth(ctx context.Context, idToken, nonce, deviceName, ip, reqID string) (TokenPair, error) {
+	if s.googleVerifier == nil {
+		return TokenPair{}, ErrGoogleNotConfigured
+	}
+	identity, err := s.googleVerifier.Verify(ctx, idToken, nonce)
+	if err != nil {
+		return TokenPair{}, err
+	}
+
+	var userID, fullName, userEmail, status string
+	var isNewUser bool
+
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		// 1. Check existing explicit Google identity link
+		lookupErr := tx.QueryRow(ctx, `
+			SELECT u.id, u.full_name, COALESCE(u.email, ''), u.status
+			FROM user_identities ui
+			JOIN users u ON u.id = ui.user_id
+			WHERE ui.provider = 'google' AND ui.provider_subject = $1
+			LIMIT 1
+		`, identity.Subject).Scan(&userID, &fullName, &userEmail, &status)
+		if lookupErr == nil {
+			if status != "ACTIVE" {
+				return errors.New("account is suspended")
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE user_identities
+				SET email = $1, email_verified = $2, display_name = $3, last_used_at = NOW()
+				WHERE provider = 'google' AND provider_subject = $4
+			`, identity.Email, identity.EmailVerified, identity.Name, identity.Subject)
+			return err
+		}
+		if !errors.Is(lookupErr, pgx.ErrNoRows) {
+			return lookupErr
+		}
+
+		// 2. Refuse automatic email-only merge to prevent account takeover.
+		var existingUserID string
+		emailErr := tx.QueryRow(ctx, `SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`, identity.Email).Scan(&existingUserID)
+		if emailErr == nil {
+			return ErrGoogleEmailConflict
+		}
+		if !errors.Is(emailErr, pgx.ErrNoRows) {
+			return emailErr
+		}
+
+		// 3. Create new Google-authenticated personal account with isolated personal wallets.
+		isNewUser = true
+		userID = uuid.NewString()
+		fullName = identity.Name
+		if fullName == "" {
+			fullName = strings.Split(identity.Email, "@")[0]
+		}
+		userEmail = identity.Email
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, full_name, email, password_hash, has_password, status)
+			VALUES ($1, $2, $3, '', FALSE, 'ACTIVE')
+		`, userID, fullName, identity.Email); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO user_identities (user_id, provider, provider_subject, email, email_verified, display_name)
+			VALUES ($1, 'google', $2, $3, $4, $5)
+		`, userID, identity.Subject, identity.Email, identity.EmailVerified, fullName); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO wallets (scope, owner_id, name, wallet_type, currency, opening_balance)
+			VALUES ('PERSONAL', $1, 'Naqd pul', 'CASH', 'UZS', 0),
+			       ('PERSONAL', $1, 'Bank karta', 'CARD', 'UZS', 0)
+		`, userID); err != nil {
+			return err
+		}
+		return audit.RecordTx(ctx, tx, audit.Entry{
+			ActorID:    &userID,
+			ActorType:  "USER",
+			Action:     "USER_REGISTER_GOOGLE",
+			EntityType: "USER",
+			EntityID:   userID,
+			Summary:    "Personal account registered via verified Google identity",
+			IPAddress:  ip,
+			RequestID:  reqID,
+		})
+	})
+	if err != nil {
+		return TokenPair{}, err
+	}
+
+	sessionID := uuid.NewString()
+	refreshRaw, err := GenerateOpaqueToken(32)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	refreshExp := time.Now().UTC().Add(s.cfg.RefreshTokenTTL)
+	if _, err := s.db.Pool.Exec(ctx, `
+		INSERT INTO user_sessions (id, user_id, refresh_token_hash, refresh_family_id, device_name, ip_address, expires_at)
+		VALUES ($1, $2, $3, $1, $4, $5, $6)
+	`, sessionID, userID, HashTokenSHA256(refreshRaw), deviceOrDefault(deviceName), ip, refreshExp); err != nil {
+		return TokenPair{}, err
+	}
+	_ = audit.Record(ctx, s.db.Pool, audit.Entry{
+		ActorID:    &userID,
+		ActorType:  "USER",
+		Action:     "USER_LOGIN_GOOGLE",
+		EntityType: "SESSION",
+		EntityID:   sessionID,
+		Summary:    "User authenticated via verified Google identity",
+		IPAddress:  ip,
+		RequestID:  reqID,
+	})
+	pair, err := s.signPair(userID, sessionID, fullName, refreshRaw)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	pair.Email = userEmail
+	pair.IsNewUser = isNewUser
+	pair.AuthProvider = "google"
+	return pair, nil
+}
+
+// LinkGoogle explicitly binds a verified Google identity to the currently authenticated PulDaftar account.
+func (s *Service) LinkGoogle(ctx context.Context, userID, idToken, nonce, ip, reqID string) (IdentityInfo, error) {
+	if s.googleVerifier == nil {
+		return IdentityInfo{}, ErrGoogleNotConfigured
+	}
+	identity, err := s.googleVerifier.Verify(ctx, idToken, nonce)
+	if err != nil {
+		return IdentityInfo{}, err
+	}
+	var info IdentityInfo
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := database.SetRLSUser(ctx, tx, userID); err != nil {
+			return err
+		}
+		var ownerID string
+		checkErr := tx.QueryRow(ctx, `
+			SELECT user_id::text FROM user_identities WHERE provider = 'google' AND provider_subject = $1 LIMIT 1
+		`, identity.Subject).Scan(&ownerID)
+		if checkErr == nil && ownerID != userID {
+			return errors.New("this Google account is already linked to another user")
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO user_identities (user_id, provider, provider_subject, email, email_verified, display_name, last_used_at)
+			VALUES ($1, 'google', $2, $3, $4, $5, NOW())
+			ON CONFLICT (user_id, provider) DO UPDATE
+			SET provider_subject = EXCLUDED.provider_subject,
+			    email = EXCLUDED.email,
+			    email_verified = EXCLUDED.email_verified,
+			    display_name = EXCLUDED.display_name,
+			    last_used_at = NOW()
+			RETURNING provider, COALESCE(email,''), email_verified, display_name, created_at, last_used_at
+		`, userID, identity.Subject, identity.Email, identity.EmailVerified, identity.Name).Scan(
+			&info.Provider, &info.Email, &info.EmailVerified, &info.DisplayName, &info.CreatedAt, &info.LastUsedAt,
+		); err != nil {
+			return err
+		}
+		return audit.RecordTx(ctx, tx, audit.Entry{
+			ActorID:    &userID,
+			ActorType:  "USER",
+			Action:     "GOOGLE_ACCOUNT_LINKED",
+			EntityType: "USER_IDENTITY",
+			EntityID:   userID,
+			Summary:    "Explicitly linked Google account " + identity.Email,
+			IPAddress:  ip,
+			RequestID:  reqID,
+		})
+	})
+	return info, err
+}
+
+// UnlinkGoogle removes the Google link ONLY if the user still has a password configured.
+func (s *Service) UnlinkGoogle(ctx context.Context, userID, ip, reqID string) error {
+	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := database.SetRLSUser(ctx, tx, userID); err != nil {
+			return err
+		}
+		var hasPassword bool
+		if err := tx.QueryRow(ctx, `SELECT has_password FROM users WHERE id = $1`, userID).Scan(&hasPassword); err != nil {
+			return err
+		}
+		if !hasPassword {
+			return errors.New("cannot unlink Google: no password is set for this account")
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM user_identities WHERE user_id = $1 AND provider = 'google'`, userID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errors.New("no linked Google account found")
+		}
+		return audit.RecordTx(ctx, tx, audit.Entry{
+			ActorID:    &userID,
+			ActorType:  "USER",
+			Action:     "GOOGLE_ACCOUNT_UNLINKED",
+			EntityType: "USER_IDENTITY",
+			EntityID:   userID,
+			Summary:    "Unlinked Google account",
+			IPAddress:  ip,
+			RequestID:  reqID,
+		})
+	})
+}
+
+func (s *Service) ListIdentities(ctx context.Context, userID string) ([]IdentityInfo, bool, error) {
+	var hasPassword bool
+	if err := s.db.Pool.QueryRow(ctx, `SELECT has_password FROM users WHERE id = $1`, userID).Scan(&hasPassword); err != nil {
+		return nil, false, err
+	}
+	var items []IdentityInfo
+	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := database.SetRLSUser(ctx, tx, userID); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT provider, COALESCE(email,''), email_verified, display_name, created_at, last_used_at
+			FROM user_identities
+			WHERE user_id = $1
+			ORDER BY created_at ASC
+		`, userID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		items = make([]IdentityInfo, 0)
+		for rows.Next() {
+			var info IdentityInfo
+			if err := rows.Scan(&info.Provider, &info.Email, &info.EmailVerified, &info.DisplayName, &info.CreatedAt, &info.LastUsedAt); err != nil {
+				return err
+			}
+			items = append(items, info)
+		}
+		return rows.Err()
+	})
+	return items, hasPassword, err
 }
 
 func (s *Service) Logout(ctx context.Context, userID, sessionID string) error {
@@ -311,7 +609,7 @@ func (s *Service) ResetPassword(ctx context.Context, contact, otpCode, newPasswo
 	var userID string
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
-			UPDATE users SET password_hash = $1, updated_at = NOW()
+			UPDATE users SET password_hash = $1, has_password = TRUE, updated_at = NOW()
 			WHERE (phone = $2 AND $2 != '') OR (LOWER(email) = $3 AND $3 != '')
 			RETURNING id
 		`, hash, normPhone, normEmail).Scan(&userID); err != nil {
@@ -397,14 +695,14 @@ func (s *Service) AdminLogin(ctx context.Context, email, password, ip, reqID str
 
 func (s *Service) VerifyActiveAdminSession(ctx context.Context, sessionID, adminID string) bool {
 	var ok bool
-	_ = s.db.Pool.QueryRow(ctx, `
+	err := s.db.Pool.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM admin_sessions s
 			JOIN platform_admins a ON a.id = s.admin_id
 			WHERE s.id = $1 AND s.admin_id = $2 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND a.status = 'ACTIVE'
 		)
 	`, sessionID, adminID).Scan(&ok)
-	return ok
+	return err == nil && ok
 }
 
 func (s *Service) AdminLogout(ctx context.Context, adminID, sessionID string) error {

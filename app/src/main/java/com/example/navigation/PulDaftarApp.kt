@@ -161,7 +161,7 @@ fun PulDaftarApp(vm: MainViewModel) {
                     modifier = Modifier.fillMaxSize().padding(innerPadding)
                 ) {
                     // SECTION 01 — Auth (9)
-                    composable(Routes.WELCOME) { WelcomeScreen(onNavigate = go) }
+                    composable(Routes.WELCOME) { WelcomeScreen(vm = vm, onNavigate = go, onLoggedIn = { goRoot(Routes.PERSONAL_HOME) }) }
                     composable(Routes.SIGNUP_PHONE) {
                         SignUpPhoneScreen(vm, back, { goRoot(Routes.PERSONAL_HOME) }, { go(Routes.SIGNUP_EMAIL) })
                     }

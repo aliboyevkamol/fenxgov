@@ -13,6 +13,9 @@ data class UserEntity(
     val passwordHash: String,
     val passwordSalt: String,
     val status: String = "ACTIVE",
+    val isServerLinked: Boolean = false,
+    val hasPassword: Boolean = true,
+    val authProvider: String = "LOCAL", // LOCAL / SERVER_PASSWORD / GOOGLE
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -429,17 +432,22 @@ data class AuditLogEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "sync_queue")
+@Entity(tableName = "sync_queue", indices = [Index("idempotencyKey", unique = true), Index("status")])
 data class SyncQueueEntity(
     @PrimaryKey val id: String,
     val entityType: String,
     val entityId: String,
     val operation: String,
     val idempotencyKey: String,
+    val scope: String = "PERSONAL", // PERSONAL / BUSINESS
+    val businessId: String? = null,
+    val entityVersion: Long = 1L,
+    val payloadJson: String = "{}",
     val attempts: Int = 0,
-    val status: String = "PENDING",
+    val status: String = "PENDING", // PENDING / PROCESSING / SYNCED / FAILED / CONFLICT
     val lastError: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "service_orders", indices = [Index("businessId"), Index("branchId")])
@@ -466,6 +474,8 @@ data class SyncConflictEntity(
     val entityType: String,
     val entityId: String,
     val message: String,
+    val clientPayloadJson: String = "{}",
+    val serverPayloadJson: String = "{}",
     val resolutionStatus: String = "OPEN", // OPEN / RESOLVED_CLIENT / RESOLVED_SERVER
     val createdAt: Long = System.currentTimeMillis()
 )
