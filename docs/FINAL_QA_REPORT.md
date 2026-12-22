@@ -7,13 +7,14 @@ Oldingi CI commit: `df6586e2fdc896bffb979a91a4868dd31747035d`
 
 | Yo‘nalish | Holat | Izoh |
 |---|---|---|
-| **Go** (`gofmt`, `go vet`, `go test -race`, `go build`) | **BLOCKED** | Konteynerda `go`/`gofmt` o‘rnatilmagan. 24 ta `.go` fayl qo‘lda/Python skript orqali tekshirildi; 4 ta fayldagi `gofmt` alignment xatolari tuzatildi (`router.go`, `devsms_test.go`, `admin/service.go`, `business/service.go`). |
-| **Android tests** | **PASS** | `./gradlew :app:testDebugUnitTest --no-daemon`: **33/33 PASS** (0 fail, 0 error, 0 skip). CI `DefaultSdkProvider.java:170` xatosining ildiz sababi: `.github/workflows/ci.yml` da `java-version: '17'` edi, Robolectric 4.16.1 SDK 36 esa JDK 21 talab qiladi (`java-version: '21'` ga yangilandi). |
-| **Android debug APK** | **PASS** | `./gradlew :app:assembleDebug --no-daemon`: `BUILD SUCCESSFUL`, `app/build/outputs/apk/debug/app-debug.apk` (27M). |
+| **Go** (`gofmt`, `go vet`, `go test -race`, `go build`) | **BLOCKED** | Konteynerda `go`/`gofmt` o‘rnatilmagan va `backend/go.sum` hali mavjud emas (`cd backend && go mod tidy`). Bosqich 1 da `appliers.go` dagi `missing return` va `config_test.go` dagi `TestValidateFailClosedInProduction` xatolari tuzatildi. |
+| **Android tests** | **PASS** | `./gradlew :app:testDebugUnitTest --no-daemon`: **33/33 PASS** (0 fail, 0 error, 0 skip). CI `java-version: '21'` ga yangilandi. |
+| **Android debug APK** | **PASS (local) / CI updated** | `app/build/outputs/apk/debug/app-debug.apk` (27M). `.github/workflows/ci.yml` ga kalitni commit qilmasdan `keytool` bilan vaqtinchalik `debug.keystore` yaratish bosqichi qo‘shildi. |
 | **Admin typecheck/build** | **BLOCKED** | `admin/node_modules` o‘rnatilmagan; `admin/package.json` va `admin/tsconfig.json` JSON sintaksisi PASS. |
-| **DevSMS mock tests** | **BLOCKED (runtime)** | `go test` konteynerda mavjud emas. `backend/internal/sms/devsms_test.go` barcha kerakli holatlarni qamrab oladi (`200`, `401`, `403`, `409`, `422`, `429`, `502`, `503`, timeout); `502` da yangi kalit bilan qayta urinmasligi (`calls == 1`) aniq tekshirilgan. |
+| **DevSMS mock tests** | **BLOCKED (runtime)** | `go test` konteynerda mavjud emas (`devsms_test.go` da `200`, `401`, `403`, `409`, `422`, `429`, `502`, `503`, timeout mavjud). |
 | **Live DevSMS** | **BLOCKED** | Haqiqiy `DEVSMS_API_TOKEN` mavjud emas. |
-| **Security review** | **PASS (static)** | Hardcoded `DEVSMS_API_TOKEN` yo‘q; `DEVSMS_API_TOKEN` faqat backendda. OTP kodi loglarda va API javoblarida yo‘q. `pending_code_enc` AES-256-GCM (random nonce, phone+purpose AAD) bilan shifrlanadi va `sent_at` yoki aniq `invalidated_at` yozilishi bilan darhol `NULL` qilinadi. |
+| **Docker build** | **BLOCKED** | Konteynerda `docker` va `backend/go.sum` mavjud emas. |
+| **Security review** | **PARTIAL** | Bosqich 2 (xavfsizlik audit bandlari) hali bajarilmagan. Hardcoded `DEVSMS_API_TOKEN` yo‘q. |
 
 ## 2. Tuzatilgan Asl Sabablar
 
@@ -21,15 +22,12 @@ Oldingi CI commit: `df6586e2fdc896bffb979a91a4868dd31747035d`
 - Robolectric 4.16.1 bytecode (`DefaultSdkProvider.class`) tekshirildi:
   - API 35 (Android 15): `requiredJavaVersion = 17`
   - API 36 (Android 16): **`requiredJavaVersion = 21`**
-- `.github/workflows/ci.yml` da Android job `java-version: '17'` bilan ishlagan; mahalliy konteyner esa OpenJDK `21.0.13.1` bilan ishlaydi.
-- `app/src/test/resources/robolectric.properties` (`sdk=36`) va barcha 4 ta Robolectric testdagi `@Config(sdk = [36])` saqlandi — hech bir test o‘chirilmadi yoki skip qilinmadi.
-- `.github/workflows/ci.yml` dagi Android job `java-version: '21'` ga yangilandi.
+- `.github/workflows/ci.yml` dagi Android job `java-version: '21'` ga yangilandi va `debug.keystore` bo‘lmaganda `keytool` bilan vaqtinchalik yaratish bosqichi qo‘shildi (keystore commit qilinmaydi).
 
-### B. Go Formatting (`gofmt -l .`)
-- `backend/internal/http/router.go`: `handleHealth` javob xaritasidagi `"devsmsConfigured"` ustun tekislashi tuzatildi.
-- `backend/internal/sms/devsms_test.go`: `TestDevSMSSendUniversalOTP_StatusMappings` struct maydonlari tekislandi.
-- `backend/internal/admin/service.go`: `AdminSyncConflictRow` struct teglari `*time.Time` kengligiga tekislandi.
-- `backend/internal/business/service.go`: `MemberAccess` struct maydonlari `AssignedBranches` kengligiga tekislandi.
+### B. Go Build va Formatting (`BOSQICH 1`)
+- `backend/internal/sync/appliers.go`: `RequiredPermission` ichidagi `TRANSACTION`, `PRODUCT`, `SALE` nested `switch op` bloklariga `default: return "", true, false` qo‘shildi (`missing return` compile xatosi tuzatildi).
+- `backend/internal/config/config_test.go`: `TestValidateFailClosedInProduction` ga `DevSMSBaseURL`, `DevSMSServiceName`, `DevSMSEnabled`, `DevSMSTimeoutSeconds` va manfiy testlar (`http://`, `timeout=0`, bo‘sh `serviceName`) qo‘shildi.
+- `backend/internal/http/router.go`, `backend/internal/sms/devsms_test.go`, `backend/internal/admin/service.go`, `backend/internal/business/service.go`: `gofmt` alignment xatolari tuzatildi.
 
 ### C. OTP DB Ishonchliligi (`backend/internal/auth/otp.go`, `security.go`, `005_devsms_otp_challenges.sql`)
 1. `sent_at` yangilash tranzaksiyasining (`s.db.WithTx`) xatosi endi e'tibordan chetda qoldirilmaydi — DB update muvaffaqiyatsiz bo‘lsa, API xato qaytaradi (`requested: true` qaytarmaydi).

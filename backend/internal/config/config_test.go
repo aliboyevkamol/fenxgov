@@ -7,13 +7,17 @@ import (
 
 func TestValidateFailClosedInProduction(t *testing.T) {
 	base := Config{
-		AppEnv:             "production",
-		Port:               "8080",
-		DatabaseURL:        "postgres://u:p@db.internal:5432/puldaftar?sslmode=require",
-		JWTSecret:          "this_is_a_very_long_unique_secret_key_for_testing_1234",
-		CORSAllowedOrigins: []string{"https://admin.puldaftar.uz"},
-		AccessTokenTTL:     15 * time.Minute,
-		RefreshTokenTTL:    30 * 24 * time.Hour,
+		AppEnv:               "production",
+		Port:                 "8080",
+		DatabaseURL:          "postgres://u:p@db.internal:5432/puldaftar?sslmode=require",
+		JWTSecret:            "this_is_a_very_long_unique_secret_key_for_testing_1234",
+		CORSAllowedOrigins:   []string{"https://admin.puldaftar.uz"},
+		AccessTokenTTL:       15 * time.Minute,
+		RefreshTokenTTL:      30 * 24 * time.Hour,
+		DevSMSBaseURL:        "https://devsms.uz/api",
+		DevSMSServiceName:    "PulDaftar",
+		DevSMSEnabled:        true,
+		DevSMSTimeoutSeconds: 15,
 	}
 	if err := base.Validate(); err != nil {
 		t.Fatalf("expected valid prod config, got: %v", err)
@@ -35,5 +39,23 @@ func TestValidateFailClosedInProduction(t *testing.T) {
 	shortSecret.JWTSecret = "short"
 	if err := shortSecret.Validate(); err == nil {
 		t.Fatal("expected short JWT secret to fail")
+	}
+
+	insecureDevSMS := base
+	insecureDevSMS.DevSMSBaseURL = "http://devsms.uz/api"
+	if err := insecureDevSMS.Validate(); err == nil {
+		t.Fatal("expected http:// DEVSMS_BASE_URL to fail in production")
+	}
+
+	invalidTimeout := base
+	invalidTimeout.DevSMSTimeoutSeconds = 0
+	if err := invalidTimeout.Validate(); err == nil {
+		t.Fatal("expected invalid DEVSMS_TIMEOUT_SECONDS to fail")
+	}
+
+	emptyServiceName := base
+	emptyServiceName.DevSMSServiceName = ""
+	if err := emptyServiceName.Validate(); err == nil {
+		t.Fatal("expected empty DEVSMS_SERVICE_NAME to fail")
 	}
 }

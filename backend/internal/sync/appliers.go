@@ -57,6 +57,8 @@ func RequiredPermission(scope, entityType, operation string) (perm string, known
 			return "finance.income_create", true, true
 		case "UPDATE", "VOID", "DELETE":
 			return "finance.wallets_manage", true, true
+		default:
+			return "", true, false
 		}
 	case "PRODUCT":
 		switch op {
@@ -66,6 +68,8 @@ func RequiredPermission(scope, entityType, operation string) (perm string, known
 			return "products.edit", true, true
 		case "DELETE", "VOID":
 			return "products.archive", true, true
+		default:
+			return "", true, false
 		}
 	case "STOCK_BATCH":
 		if op == "CREATE" || op == "UPDATE" {
@@ -84,6 +88,8 @@ func RequiredPermission(scope, entityType, operation string) (perm string, known
 			return "sales.refund", true, true
 		case "DELETE":
 			return "sales.cancel", true, true
+		default:
+			return "", true, false
 		}
 	case "SALE_ITEM":
 		return "sales.create", true, true
